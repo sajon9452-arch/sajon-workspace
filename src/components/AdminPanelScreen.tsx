@@ -251,6 +251,12 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
   const [activeTab, setActiveTab] = useState<'members' | 'donors' | 'registrations' | 'funds' | 'verification' | 'slides' | 'donations' | 'contributions' | 'rules' | 'profile' | 'payments' | 'security' | 'support'>(
     (initialTab as any) || 'members'
   );
+
+  const handleTabChange = (newTab: typeof activeTab) => {
+    if (newTab === activeTab) return;
+    setActiveTab(newTab);
+    window.history.pushState({ screen: 'admin', adminTab: newTab, timestamp: Date.now() }, '', `#admin-${newTab}`);
+  };
   
   // User Accounts & Security Tracking State
   const [userAccounts, setUserAccounts] = useState<UserAccount[]>(() => loadUserAccounts());
@@ -2513,6 +2519,67 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
     setIsSupportModalOpen(true);
   };
 
+  // Step-by-step back button navigation inside Admin Panel:
+  // 1. If any modal is open, close the modal first without leaving the screen.
+  // 2. If the user navigated between tabs, restore previous tab.
+  useEffect(() => {
+    const handleAdminPopState = (e: PopStateEvent) => {
+      const anyModalOpen = 
+        isAddMemberModalOpen ||
+        isAddDonorModalOpen ||
+        isNetBalanceModalOpen ||
+        isGatewayModalOpen ||
+        isSqlModalOpen ||
+        isConfigModalOpen ||
+        isSlideModalOpen ||
+        isDonationModalOpen ||
+        isContribModalOpen ||
+        isRuleModalOpen ||
+        isSupportModalOpen ||
+        credentialModalAccount !== null ||
+        previewPhoto !== null;
+
+      if (anyModalOpen) {
+        setIsAddMemberModalOpen(false);
+        setIsAddDonorModalOpen(false);
+        setIsNetBalanceModalOpen(false);
+        setIsGatewayModalOpen(false);
+        setIsSqlModalOpen(false);
+        setIsConfigModalOpen(false);
+        setIsSlideModalOpen(false);
+        setIsDonationModalOpen(false);
+        setIsContribModalOpen(false);
+        setIsRuleModalOpen(false);
+        setIsSupportModalOpen(false);
+        setCredentialModalAccount(null);
+        setPreviewPhoto(null);
+        return;
+      }
+
+      const st = e.state;
+      if (st && st.screen === 'admin' && st.adminTab) {
+        setActiveTab(st.adminTab);
+      }
+    };
+
+    window.addEventListener('popstate', handleAdminPopState);
+    return () => window.removeEventListener('popstate', handleAdminPopState);
+  }, [
+    isAddMemberModalOpen,
+    isAddDonorModalOpen,
+    isNetBalanceModalOpen,
+    isGatewayModalOpen,
+    isSqlModalOpen,
+    isConfigModalOpen,
+    isSlideModalOpen,
+    isDonationModalOpen,
+    isContribModalOpen,
+    isRuleModalOpen,
+    isSupportModalOpen,
+    credentialModalAccount,
+    previewPhoto,
+  ]);
+
   const handleSupportPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -2681,7 +2748,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
           </div>
           <button
             onClick={() => {
-              setActiveTab('registrations');
+              handleTabChange('registrations');
               setRegSubTab('alerts');
             }}
             className="px-4 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold transition cursor-pointer shadow-xs whitespace-nowrap"
@@ -2694,7 +2761,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
       {/* Tabs */}
       <div className="flex items-center gap-2 border-b border-slate-200 pb-2 overflow-x-auto no-scrollbar">
         <button
-          onClick={() => setActiveTab('members')}
+          onClick={() => handleTabChange('members')}
           className={`flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
             activeTab === 'members'
               ? 'bg-emerald-700 text-white shadow-xs'
@@ -2706,7 +2773,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
         </button>
 
         <button
-          onClick={() => setActiveTab('donors')}
+          onClick={() => handleTabChange('donors')}
           className={`flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
             activeTab === 'donors'
               ? 'bg-rose-700 text-white shadow-xs'
@@ -2718,7 +2785,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
         </button>
 
         <button
-          onClick={() => setActiveTab('registrations')}
+          onClick={() => handleTabChange('registrations')}
           className={`flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-bold transition cursor-pointer whitespace-nowrap relative ${
             activeTab === 'registrations'
               ? 'bg-emerald-700 text-white shadow-xs'
@@ -2740,7 +2807,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
         </button>
 
         <button
-          onClick={() => setActiveTab('funds')}
+          onClick={() => handleTabChange('funds')}
           className={`flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
             activeTab === 'funds'
               ? 'bg-emerald-700 text-white shadow-xs'
@@ -2753,7 +2820,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
 
         {/* Dedicated Payment Verification Tab (Requirement 2) */}
         <button
-          onClick={() => setActiveTab('verification')}
+          onClick={() => handleTabChange('verification')}
           className={`flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-bold transition cursor-pointer whitespace-nowrap relative ${
             activeTab === 'verification'
               ? 'bg-amber-600 text-white shadow-xs'
@@ -2771,7 +2838,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
 
         {/* Dynamic Image Slider Management Tab */}
         <button
-          onClick={() => setActiveTab('slides')}
+          onClick={() => handleTabChange('slides')}
           className={`flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
             activeTab === 'slides'
               ? 'bg-emerald-700 text-white shadow-xs'
@@ -2784,7 +2851,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
 
         {/* Aid & Donations Directory Management Tab */}
         <button
-          onClick={() => setActiveTab('donations')}
+          onClick={() => handleTabChange('donations')}
           className={`flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
             activeTab === 'donations'
               ? 'bg-emerald-700 text-white shadow-xs'
@@ -2797,7 +2864,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
 
         {/* Extra Contributions Management Tab */}
         <button
-          onClick={() => setActiveTab('contributions')}
+          onClick={() => handleTabChange('contributions')}
           className={`flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
             activeTab === 'contributions'
               ? 'bg-emerald-700 text-white shadow-xs'
@@ -2810,7 +2877,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
 
         {/* Organization Rules Tab */}
         <button
-          onClick={() => setActiveTab('rules')}
+          onClick={() => handleTabChange('rules')}
           className={`flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
             activeTab === 'rules'
               ? 'bg-teal-700 text-white shadow-xs'
@@ -2823,7 +2890,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
 
         {/* Support Team Management Tab (Requirement 2) */}
         <button
-          onClick={() => setActiveTab('support')}
+          onClick={() => handleTabChange('support')}
           className={`flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
             activeTab === 'support'
               ? 'bg-emerald-700 text-white shadow-xs'
@@ -2835,7 +2902,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
         </button>
 
         <button
-          onClick={() => setActiveTab('profile')}
+          onClick={() => handleTabChange('profile')}
           className={`flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
             activeTab === 'profile'
               ? 'bg-emerald-700 text-white shadow-xs'
@@ -2847,7 +2914,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
         </button>
 
         <button
-          onClick={() => setActiveTab('payments')}
+          onClick={() => handleTabChange('payments')}
           className={`flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
             activeTab === 'payments'
               ? 'bg-emerald-700 text-white shadow-xs'
@@ -2859,7 +2926,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
         </button>
 
         <button
-          onClick={() => setActiveTab('security')}
+          onClick={() => handleTabChange('security')}
           className={`flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
             activeTab === 'security'
               ? 'bg-emerald-700 text-white shadow-xs'

@@ -71,8 +71,30 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   // Copy feedback state
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  // Lightbox / Image Zoom Modal
+  // Lightbox / Image Zoom Modal with Hardware Back Button Support
   const [zoomedImage, setZoomedImage] = useState<{ url: string; title: string; subtitle?: string } | null>(null);
+
+  const handleOpenZoom = (imageInfo: { url: string; title: string; subtitle?: string }) => {
+    setZoomedImage(imageInfo);
+    window.history.pushState({ modal: 'zoom', timestamp: Date.now() }, '', '#zoom');
+  };
+
+  const handleCloseZoom = () => {
+    setZoomedImage(null);
+    if (window.history.state?.modal === 'zoom') {
+      window.history.back();
+    }
+  };
+
+  useEffect(() => {
+    const handlePopState = () => {
+      if (zoomedImage) {
+        setZoomedImage(null);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [zoomedImage]);
 
   // Filter only active slides
   const activeSlidesList = homeSlides.filter(s => s.isActive !== false);
@@ -204,7 +226,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             <div className="relative rounded-3xl overflow-hidden bg-slate-900 shadow-xl border border-slate-200/80 group select-none">
               <div 
                 className="relative h-64 sm:h-80 md:h-[420px] lg:h-[480px] w-full overflow-hidden cursor-pointer"
-                onClick={() => currentSlide.imageUrl && setZoomedImage({ 
+                onClick={() => currentSlide.imageUrl && handleOpenZoom({ 
                   url: currentSlide.imageUrl, 
                   title: 'সিলেট মানবসেবা সংগঠন', 
                   subtitle: 'গ্রুপ ফটো ও কার্যক্রম গ্যালারি' 
@@ -421,7 +443,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 {/* 1. Large Recipient Photo at Top */}
                 <div 
                   className="relative w-full h-56 sm:h-64 md:h-72 bg-slate-100 overflow-hidden cursor-pointer"
-                  onClick={() => item.photoUrl && setZoomedImage({
+                  onClick={() => item.photoUrl && handleOpenZoom({
                     url: item.photoUrl,
                     title: item.recipientName,
                     subtitle: `ঠিকানা: ${item.address} • অনুদান: ${formatBengaliCurrency(item.amount)}`
@@ -688,7 +710,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 {/* 1. Large Contributor / Event Photo at Top */}
                 <div 
                   className="relative w-full h-56 sm:h-64 md:h-72 bg-slate-100 overflow-hidden cursor-pointer"
-                  onClick={() => item.photoUrl && setZoomedImage({
+                  onClick={() => item.photoUrl && handleOpenZoom({
                     url: item.photoUrl,
                     title: item.donorName,
                     subtitle: `ঠিকানা: ${item.address || 'উপলব্ধ নয়'} • অতিরিক্ত অনুদান: ${formatBengaliCurrency(item.amount)}`
@@ -867,7 +889,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     {/* 1. Large Item / Voucher Photo at Top */}
                     <div 
                       className="relative w-full h-56 sm:h-64 md:h-72 bg-amber-50/50 overflow-hidden cursor-pointer"
-                      onClick={() => img && setZoomedImage({
+                      onClick={() => img && handleOpenZoom({
                         url: img,
                         title: itemName,
                         subtitle: `খরচকারী: ${handler} • পরিমাণ: ${formatBengaliCurrency(item.amount)}`
@@ -1240,7 +1262,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       {zoomedImage && (
         <div 
           className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200"
-          onClick={() => setZoomedImage(null)}
+          onClick={handleCloseZoom}
         >
           <div 
             className="relative max-w-4xl w-full bg-slate-950 rounded-3xl overflow-hidden border border-slate-800 shadow-2xl"
@@ -1254,7 +1276,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 )}
               </div>
               <button
-                onClick={() => setZoomedImage(null)}
+                onClick={handleCloseZoom}
                 className="p-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white transition cursor-pointer"
               >
                 <X className="w-5 h-5" />

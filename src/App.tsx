@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { 
   ActiveScreen, 
   Member, 
@@ -169,24 +169,130 @@ export default function App() {
     };
   }, []);
 
+  // Core Navigation Manager with full Hardware/Software Back Button & History Stack Support
+  const navigateToScreen = useCallback((newScreen: ActiveScreen, options?: { replace?: boolean; adminTab?: string }) => {
+    // Close root modals if any are open
+    setIsAuthModalOpen(false);
+    setIsEmergencyModalOpen(false);
+
+    if (options?.adminTab) {
+      setAdminActiveTab(options.adminTab);
+    }
+
+    if (newScreen === activeScreen && !options?.adminTab) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    const state = {
+      screen: newScreen,
+      adminTab: options?.adminTab || (newScreen === 'admin' ? adminActiveTab : undefined),
+      timestamp: Date.now()
+    };
+
+    if (options?.replace) {
+      window.history.replaceState(state, '', `#${newScreen}`);
+    } else {
+      window.history.pushState(state, '', `#${newScreen}`);
+    }
+
+    setActiveScreen(newScreen);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [activeScreen, adminActiveTab]);
+
   const handleOpenAuthModal = (mode: 'login' | 'register' = 'login') => {
     setAuthModalMode(mode);
     setIsAuthModalOpen(true);
+    window.history.pushState({ screen: activeScreen, modal: 'auth', timestamp: Date.now() }, '', `#auth-${mode}`);
   };
+
+  const handleCloseAuthModal = () => {
+    setIsAuthModalOpen(false);
+    if (window.history.state?.modal === 'auth') {
+      window.history.back();
+    }
+  };
+
+  const handleOpenEmergencyModal = () => {
+    setIsEmergencyModalOpen(true);
+    window.history.pushState({ screen: activeScreen, modal: 'emergency', timestamp: Date.now() }, '', '#emergency');
+  };
+
+  const handleCloseEmergencyModal = () => {
+    setIsEmergencyModalOpen(false);
+    if (window.history.state?.modal === 'emergency') {
+      window.history.back();
+    }
+  };
+
+  // On-screen Back Button handler
+  const handleGoBack = useCallback(() => {
+    if (isAuthModalOpen) {
+      handleCloseAuthModal();
+      return;
+    }
+    if (isEmergencyModalOpen) {
+      handleCloseEmergencyModal();
+      return;
+    }
+    if (activeScreen !== 'home') {
+      if (window.history.length > 1) {
+        window.history.back();
+      } else {
+        navigateToScreen('home', { replace: true });
+      }
+    }
+  }, [isAuthModalOpen, isEmergencyModalOpen, activeScreen, navigateToScreen]);
+
+  // Global popstate listener for Android hardware/software back button
+  useEffect(() => {
+    // Initialize base history state at #home if not set
+    if (!window.history.state || !window.history.state.screen) {
+      window.history.replaceState({ screen: 'home', timestamp: Date.now() }, '', '#home');
+    }
+
+    const handlePopState = (event: PopStateEvent) => {
+      const state = event.state as { screen?: ActiveScreen; modal?: string; adminTab?: string } | null;
+
+      // 1. If any modal is open, close it first and prevent screen change
+      if (isAuthModalOpen) {
+        setIsAuthModalOpen(false);
+        return;
+      }
+      if (isEmergencyModalOpen) {
+        setIsEmergencyModalOpen(false);
+        return;
+      }
+
+      // 2. Step back to previous screen
+      if (state && state.screen) {
+        setActiveScreen(state.screen);
+        if (state.adminTab) {
+          setAdminActiveTab(state.adminTab);
+        }
+      } else {
+        // Reached root of app history: set screen to home
+        setActiveScreen('home');
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, [isAuthModalOpen, isEmergencyModalOpen]);
 
   const handleAdminLoginSuccess = () => {
     setIsAdmin(true);
     saveIsAdminSession(true);
     setAdminViewMode('admin');
-    setActiveScreen('admin');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    navigateToScreen('admin');
   };
 
   const handleMemberLoginSuccess = (user: UserAccount) => {
     setLoggedInUser(user);
     saveLoggedInUser(user);
-    setActiveScreen('home');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    navigateToScreen('home');
   };
 
   // Instant admin logout handler with immediate redirect
@@ -194,28 +300,25 @@ export default function App() {
     setIsAdmin(false);
     saveIsAdminSession(false);
     setAdminViewMode('admin');
-    setActiveScreen('home');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    navigateToScreen('home', { replace: true });
   };
 
   // Seamless Dual-View Mode Switcher: User View vs Admin Panel View
   const handleSelectViewMode = (mode: 'admin' | 'user') => {
     setAdminViewMode(mode);
     if (mode === 'admin') {
-      setActiveScreen('admin');
+      navigateToScreen('admin');
     } else {
       if (activeScreen === 'admin') {
-        setActiveScreen('home');
+        navigateToScreen('home');
       }
     }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleMemberLogout = () => {
     setLoggedInUser(null);
     saveLoggedInUser(null);
-    setActiveScreen('home');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    navigateToScreen('home', { replace: true });
   };
 
   // Sync listener: If currently logged in user gets blocked/rejected or admin session drops, kick out immediately
@@ -951,7 +1054,7 @@ export default function App() {
       <Header
         profile={profile}
         activeScreen={activeScreen}
-        setActiveScreen={setActiveScreen}
+        setActiveScreen={navigateToScreen}
         isAdmin={isAdmin}
         setIsAdmin={setIsAdmin}
         adminViewMode={adminViewMode}
@@ -960,7 +1063,8 @@ export default function App() {
         onLogout={handleAdminLogout}
         onMemberLogout={handleMemberLogout}
         openAuthModal={handleOpenAuthModal}
-        openEmergencyModal={() => setIsEmergencyModalOpen(true)}
+        openEmergencyModal={handleOpenEmergencyModal}
+        onBack={handleGoBack}
       />
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-4 py-4 sm:py-6 overflow-x-clip">
@@ -974,9 +1078,7 @@ export default function App() {
             organizationRules={organizationRules}
             isAdmin={effectiveIsAdminForScreens}
             onNavigateToAdminTab={(tab) => {
-              setAdminActiveTab(tab);
-              setActiveScreen('admin');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
+              navigateToScreen('admin', { adminTab: tab });
             }}
           />
         )}
@@ -987,7 +1089,7 @@ export default function App() {
             onAddMember={handleAddMember}
             isAdmin={effectiveIsAdminForScreens}
             openAdminModal={() => handleOpenAuthModal('login')}
-            onBack={() => setActiveScreen('home')}
+            onBack={handleGoBack}
           />
         )}
 
@@ -999,11 +1101,9 @@ export default function App() {
             onDeleteDonor={handleDeleteDonor}
             isAdmin={effectiveIsAdminForScreens}
             onNavigateToAdminTab={(tab) => {
-              setAdminActiveTab(tab);
-              setActiveScreen('admin');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
+              navigateToScreen('admin', { adminTab: tab });
             }}
-            onBack={() => setActiveScreen('home')}
+            onBack={handleGoBack}
           />
         )}
 
@@ -1018,7 +1118,7 @@ export default function App() {
             paymentConfig={paymentConfig}
             profile={profile}
             isAdmin={effectiveIsAdminForScreens}
-            onBack={() => setActiveScreen('home')}
+            onBack={handleGoBack}
           />
         )}
 
@@ -1028,20 +1128,20 @@ export default function App() {
             onAddNotice={handleAddNotice}
             onDeleteNotice={handleDeleteNotice}
             isAdmin={effectiveIsAdminForScreens}
-            onBack={() => setActiveScreen('home')}
+            onBack={handleGoBack}
           />
         )}
 
         {activeScreen === 'calendar' && (
           <CalendarScreen
-            onBack={() => setActiveScreen('home')}
+            onBack={handleGoBack}
           />
         )}
 
         {activeScreen === 'support' && (
           <SupportScreen
             supportMembers={supportMembers}
-            onBack={() => setActiveScreen('home')}
+            onBack={handleGoBack}
           />
         )}
 
@@ -1095,7 +1195,7 @@ export default function App() {
             paymentConfig={paymentConfig}
             onUpdatePaymentConfig={handleUpdatePaymentConfig}
             initialTab={adminActiveTab}
-            onBack={() => setActiveScreen('home')}
+            onBack={handleGoBack}
             onLogout={handleAdminLogout}
           />
         )}
@@ -1104,7 +1204,7 @@ export default function App() {
       {/* Mobile Bottom Navigation */}
       <BottomNav
         activeScreen={activeScreen}
-        setActiveScreen={setActiveScreen}
+        setActiveScreen={navigateToScreen}
         isAdmin={isAdmin}
         adminViewMode={adminViewMode}
         onSelectViewMode={handleSelectViewMode}
@@ -1115,7 +1215,7 @@ export default function App() {
       {/* Complete Secure Login, Registration & Device Tracking System */}
       <AuthModal
         isOpen={isAuthModalOpen}
-        onClose={() => setIsAuthModalOpen(false)}
+        onClose={handleCloseAuthModal}
         initialMode={authModalMode}
         onAdminLoginSuccess={handleAdminLoginSuccess}
         onMemberLoginSuccess={handleMemberLoginSuccess}
@@ -1124,7 +1224,7 @@ export default function App() {
       {/* Emergency Helpline Modal */}
       <EmergencyHelplineModal
         isOpen={isEmergencyModalOpen}
-        onClose={() => setIsEmergencyModalOpen(false)}
+        onClose={handleCloseEmergencyModal}
         profile={profile}
       />
     </div>

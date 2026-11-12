@@ -132,6 +132,8 @@ export const FundScreen: React.FC<FundScreenProps> = ({
       const dataUrl = await generateReceiptDataUrl(record, member, profile);
       setPreviewReceiptUrl(dataUrl);
       setPreviewReceiptRecord(record);
+      // Push history state so Android hardware back button closes the modal instead of exiting the app
+      window.history.pushState({ screen: 'fund', modal: 'receipt', timestamp: Date.now() }, '', '#receipt-preview');
     } catch (err) {
       console.error('Failed to generate receipt:', err);
       setReceiptToast('রসিদ তৈরিতে সমস্যা হয়েছে। অনুগ্রহ করে পুনরায় চেষ্টা করুন।');
@@ -140,6 +142,26 @@ export const FundScreen: React.FC<FundScreenProps> = ({
       setDownloadingReceiptId(null);
     }
   };
+
+  const handleCloseReceiptPreview = () => {
+    setPreviewReceiptUrl(null);
+    setPreviewReceiptRecord(null);
+    if (window.history.state?.modal === 'receipt') {
+      window.history.back();
+    }
+  };
+
+  // Listen to popstate so Android back button cleanly closes the receipt modal
+  React.useEffect(() => {
+    const onPop = (e: PopStateEvent) => {
+      if (previewReceiptUrl) {
+        setPreviewReceiptUrl(null);
+        setPreviewReceiptRecord(null);
+      }
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, [previewReceiptUrl]);
 
   return (
     <div className="space-y-6 pb-20 sm:pb-8">
@@ -662,10 +684,7 @@ export const FundScreen: React.FC<FundScreenProps> = ({
         isOpen={!!previewReceiptUrl}
         receiptUrl={previewReceiptUrl}
         record={previewReceiptRecord}
-        onClose={() => {
-          setPreviewReceiptUrl(null);
-          setPreviewReceiptRecord(null);
-        }}
+        onClose={handleCloseReceiptPreview}
       />
     </div>
   );

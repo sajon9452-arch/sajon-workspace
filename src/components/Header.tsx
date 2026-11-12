@@ -25,6 +25,7 @@ interface HeaderProps {
   onMemberLogout?: () => void;
   openAuthModal: (mode?: 'login' | 'register') => void;
   openEmergencyModal: () => void;
+  onBack?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -40,6 +41,7 @@ export const Header: React.FC<HeaderProps> = ({
   onMemberLogout,
   openAuthModal,
   openEmergencyModal,
+  onBack,
 }) => {
   const handleLogout = () => {
     setIsAdmin(false);
@@ -130,7 +132,7 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {activeScreen !== 'home' && (
             <button
-              onClick={() => setActiveScreen('home')}
+              onClick={() => (onBack ? onBack() : setActiveScreen('home'))}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold backdrop-blur-sm transition border border-white/10 cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />

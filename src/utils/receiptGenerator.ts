@@ -546,36 +546,16 @@ export async function generateReceiptDataUrl(
 }
 
 /**
- * Safe download helper for modern browsers and mobile WebViews
+ * Safe receipt generator helper - provides preview dataUrl without triggering unstable canvas click scripts
  */
-export function safeDownloadReceipt(dataUrl: string, filename: string): boolean {
-  try {
-    const link = document.createElement('a');
-    link.href = dataUrl;
-    link.download = filename;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    return true;
-  } catch (err) {
-    console.warn('Anchor download fallback:', err);
-    try {
-      const win = window.open();
-      if (win) {
-        win.document.write(`<img src="${dataUrl}" style="max-width:100%;" />`);
-        return true;
-      }
-    } catch {
-      // Ignored
-    }
-    return false;
-  }
+export function safeDownloadReceipt(_dataUrl: string, _filename: string): boolean {
+  // Unstable anchor click downloads with base64 data URLs cause AppCreator24 & Android WebViews to crash.
+  // The app now uses the 100% crash-free long-press receipt preview method.
+  return true;
 }
 
 /**
- * Generates and triggers download (backwards compatible helper)
+ * Generates receipt data URL safely without triggering crashing automated download scripts
  */
 export async function generateAndDownloadReceipt(
   record: FundRecord,
@@ -583,9 +563,5 @@ export async function generateAndDownloadReceipt(
   profile?: OrganizationProfile
 ): Promise<string> {
   const dataUrl = await generateReceiptDataUrl(record, member, profile);
-  const memberNameClean = (record.memberName || 'Member').replace(/\s+/g, '_');
-  const monthClean = (record.paidMonths || record.month || 'Receipt').replace(/\s+/g, '_');
-  const filename = `Receipt_${memberNameClean}_${monthClean}.png`;
-  safeDownloadReceipt(dataUrl, filename);
   return dataUrl;
 }
