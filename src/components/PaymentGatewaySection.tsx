@@ -14,8 +14,8 @@ import {
   Wallet
 } from 'lucide-react';
 import { PaymentGatewayConfig, PaymentGatewayItem, Member, FundRecord, PendingPayment } from '../types';
-import { safeSyncToSupabase } from '../utils/supabaseClient';
-import { PMS_SYNC_EVENT } from '../utils/storage';
+import { normalizeTrxId, submitPendingPaymentToSupabase } from '../utils/supabaseClient';
+import { loadFunds, loadPendingPayments, PMS_SYNC_EVENT, savePendingPayments } from '../utils/storage';
 
 // Authentic High-Fidelity Colorful Logos
 export const BkashLogo: React.FC<{ className?: string }> = ({ className = "w-6 h-6" }) => (
@@ -303,7 +303,7 @@ export const PaymentGatewaySection: React.FC<PaymentGatewaySectionProps> = ({
     setIsSubmitting(true);
 
     try {
-      const cleanTrx = trxId.trim().toUpperCase();
+      const cleanTrx = normalizeTrxId(trxId);
       const numAmount = Number(amount);
 
       // 1. Requirement 1: Save submission directly into pending_payments table in Supabase with status 'pending'
@@ -319,12 +319,35 @@ export const PaymentGatewaySection: React.FC<PaymentGatewaySectionProps> = ({
         transactionId: cleanTrx,
         gateway: currentMethod.nameEn,
         status: 'pending',
+        fundsApplied: false,
         submittedAt: new Date().toISOString(),
         notes: `${currentMethod.name} (${currentMethod.nameEn}) TrxID: ${cleanTrx} - প্রেরক: ${senderPhone.trim()}`
       };
 
-      // Direct Supabase save to pending_payments table
-      await safeSyncToSupabase('pendingPayments', newPendingPayment);
+      // Direct Supabase save with strict Duplicate TrxID prevention
+      const submitResult = await submitPendingPaymentToSupabase(
+        newPendingPayment,
+        loadPendingPayments(),
+        loadFunds()
+      );
+
+      if (!submitResult.success && submitResult.duplicate) {
+        setErrorMsg(
+          submitResult.error ||
+            `এই ট্রানজেকশন আইডি (${cleanTrx}) ইতিমধ্যে ব্যবহৃত হয়েছে! প্রতিটি পেমেন্টের জন্য নতুন ও সঠিক TrxID দিন।`
+        );
+        setIsSubmitting(false);
+        return;
+      }
+
+      if (!submitResult.success) {
+        setErrorMsg(submitResult.error || 'পেমেন্ট তথ্য সংরক্ষণে সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।');
+        setIsSubmitting(false);
+        return;
+      }
+
+      const existingLocal = loadPendingPayments().filter(p => p && p.id !== newPendingPayment.id);
+      savePendingPayments([newPendingPayment, ...existingLocal]);
 
       // Broadcast local sync event so Admin Panel and App update immediately
       if (typeof window !== 'undefined') {

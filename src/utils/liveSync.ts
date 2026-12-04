@@ -54,9 +54,11 @@ export const LIVE_SYNC_STORAGE_KEYS = {
   PAYMENT_SETTINGS: 'pms_payment_settings',
   MANUAL_TOTAL_BALANCE: 'pms_manual_total_balance',
   MONTHLY_EXPENSE: 'pms_monthly_expense',
+  MONTHLY_EXPENSES_LIST: 'pms_monthly_expenses_table_records',
   EXTRA_MONEY: 'pms_extra_money',
   USER_ACCOUNTS: 'pms_user_accounts_v2',
   REGISTRATION_QUEUE: 'pms_registration_queue',
+  PENDING_PAYMENTS: 'pms_pending_payments',
   PERMANENTLY_DELETED: 'pms_permanently_deleted_records'
 } as const;
 
@@ -75,9 +77,11 @@ const KEY_TO_STORAGE_MAP: Record<string, string> = {
   paymentConfig: LIVE_SYNC_STORAGE_KEYS.PAYMENT_SETTINGS,
   manualTotalBalance: LIVE_SYNC_STORAGE_KEYS.MANUAL_TOTAL_BALANCE,
   monthlyExpense: LIVE_SYNC_STORAGE_KEYS.MONTHLY_EXPENSE,
+  monthlyExpenses: LIVE_SYNC_STORAGE_KEYS.MONTHLY_EXPENSES_LIST,
   extraMoney: LIVE_SYNC_STORAGE_KEYS.EXTRA_MONEY,
   userAccounts: LIVE_SYNC_STORAGE_KEYS.USER_ACCOUNTS,
   registrationQueue: LIVE_SYNC_STORAGE_KEYS.REGISTRATION_QUEUE,
+  pendingPayments: LIVE_SYNC_STORAGE_KEYS.PENDING_PAYMENTS,
   permanentlyDeleted: LIVE_SYNC_STORAGE_KEYS.PERMANENTLY_DELETED
 };
 

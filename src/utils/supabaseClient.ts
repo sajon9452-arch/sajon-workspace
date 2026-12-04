@@ -230,6 +230,8 @@ CREATE TABLE IF NOT EXISTS public.funds (
   dueMonths TEXT,
   approved_at TEXT,
   approvedAt TEXT,
+  voucher_no TEXT,
+  voucherNo TEXT,
   note TEXT,
   description TEXT,
   category TEXT,
@@ -362,6 +364,14 @@ CREATE TABLE IF NOT EXISTS public.pending_payments (
   reviewedAt TEXT,
   reviewed_by TEXT,
   reviewedBy TEXT,
+  funds_applied BOOLEAN DEFAULT false,
+  fundsApplied BOOLEAN DEFAULT false,
+  sms_verified BOOLEAN DEFAULT false,
+  smsVerified BOOLEAN DEFAULT false,
+  matched_at TEXT,
+  matchedAt TEXT,
+  credited_amount NUMERIC DEFAULT 0,
+  creditedAmount NUMERIC DEFAULT 0,
   notes TEXT,
   data JSONB
 );
@@ -564,6 +574,203 @@ BEGIN
     EXECUTE format('CREATE POLICY "Public access policy" ON public.%I FOR ALL USING (true) WITH CHECK (true);', tbl);
   END LOOP;
 END $$;
+
+-- ====================================================================
+-- Upgrade Existing Tables Safely & Enforce Duplicate TrxID Prevention
+-- ====================================================================
+ALTER TABLE public.funds ADD COLUMN IF NOT EXISTS voucher_no TEXT;
+ALTER TABLE public.funds ADD COLUMN IF NOT EXISTS voucherNo TEXT;
+
+ALTER TABLE public.pending_payments ADD COLUMN IF NOT EXISTS funds_applied BOOLEAN DEFAULT false;
+ALTER TABLE public.pending_payments ADD COLUMN IF NOT EXISTS fundsApplied BOOLEAN DEFAULT false;
+ALTER TABLE public.pending_payments ADD COLUMN IF NOT EXISTS sms_verified BOOLEAN DEFAULT false;
+ALTER TABLE public.pending_payments ADD COLUMN IF NOT EXISTS smsVerified BOOLEAN DEFAULT false;
+ALTER TABLE public.pending_payments ADD COLUMN IF NOT EXISTS matched_at TEXT;
+ALTER TABLE public.pending_payments ADD COLUMN IF NOT EXISTS matchedAt TEXT;
+ALTER TABLE public.pending_payments ADD COLUMN IF NOT EXISTS credited_amount NUMERIC DEFAULT 0;
+ALTER TABLE public.pending_payments ADD COLUMN IF NOT EXISTS creditedAmount NUMERIC DEFAULT 0;
+
+-- Prevent Duplicate Transaction IDs (case-insensitive, non-rejected)
+CREATE UNIQUE INDEX IF NOT EXISTS pending_payments_unique_trx_id_idx
+  ON public.pending_payments (UPPER(TRIM(trx_id)))
+  WHERE trx_id IS NOT NULL AND TRIM(trx_id) <> '' AND COALESCE(status, 'pending') <> 'rejected';
+
+CREATE UNIQUE INDEX IF NOT EXISTS pending_payments_unique_transaction_id_idx
+  ON public.pending_payments (UPPER(TRIM(transaction_id)))
+  WHERE transaction_id IS NOT NULL AND TRIM(transaction_id) <> '' AND COALESCE(status, 'pending') <> 'rejected';
+
+CREATE UNIQUE INDEX IF NOT EXISTS funds_unique_transaction_id_idx
+  ON public.funds (UPPER(TRIM(transaction_id)))
+  WHERE transaction_id IS NOT NULL AND TRIM(transaction_id) <> '';
+
+-- ====================================================================
+-- Auto-Approval Trigger: Updates Funds & Net Balance Immediately when
+-- External SMS Payment Gateway sets pending_payments.status = 'approved'
+-- ====================================================================
+CREATE OR REPLACE FUNCTION public.handle_pending_payment_auto_approval()
+RETURNS TRIGGER AS $$
+DECLARE
+  v_trx TEXT;
+  v_amount NUMERIC;
+  v_member_name TEXT;
+  v_phone TEXT;
+  v_clean_phone TEXT;
+  v_now TEXT;
+  v_target_fund_id TEXT;
+  v_existing_status TEXT;
+  v_existing_paid NUMERIC;
+  v_existing_trx TEXT;
+  v_existing_fund_data JSONB;
+  v_new_paid NUMERIC;
+  v_new_fund_id TEXT;
+  v_current_net NUMERIC;
+  v_next_net NUMERIC;
+  v_gateway TEXT;
+  v_reviewer TEXT;
+BEGIN
+  IF NEW.status = 'approved'
+     AND (TG_OP = 'INSERT' OR COALESCE(OLD.status, 'pending') <> 'approved')
+     AND COALESCE(NEW.funds_applied, false) = false THEN
+
+    v_trx := UPPER(TRIM(COALESCE(NULLIF(NEW.trx_id, ''), NULLIF(NEW.transaction_id, ''), '')));
+    v_amount := COALESCE(NEW.amount, 0);
+    v_member_name := COALESCE(NULLIF(NEW.user_name, ''), NULLIF(NEW.member_name, ''), 'সদস্য');
+    v_phone := COALESCE(NEW.sender_phone, '');
+    v_clean_phone := regexp_replace(v_phone, '[^0-9]', '', 'g');
+    v_now := NOW()::TEXT;
+    v_gateway := COALESCE(NULLIF(NEW.gateway, ''), 'bKash');
+    v_reviewer := COALESCE(NULLIF(NEW.reviewed_by, ''), 'SMS Payment Gateway');
+
+    -- Check idempotency: ensure this TrxID was not already credited in public.funds
+    IF v_trx = '' OR NOT EXISTS (
+      SELECT 1 FROM public.funds
+      WHERE UPPER(TRIM(COALESCE(transaction_id, ''))) = v_trx
+        AND COALESCE(status, '') = 'Paid'
+    ) THEN
+      -- Find matching fund record by member_id, member_name, or phone
+      SELECT id, status, paid_amount, transaction_id, data
+      INTO v_target_fund_id, v_existing_status, v_existing_paid, v_existing_trx, v_existing_fund_data
+      FROM public.funds
+      WHERE (NEW.member_id IS NOT NULL AND NEW.member_id <> '' AND (member_id = NEW.member_id OR id = 'fund-member-' || NEW.member_id))
+         OR (LOWER(TRIM(COALESCE(member_name, ''))) = LOWER(TRIM(v_member_name)))
+         OR (length(v_clean_phone) >= 8 AND right(regexp_replace(COALESCE(data->>'phone', ''), '[^0-9]', '', 'g'), 10) = right(v_clean_phone, 10))
+      LIMIT 1;
+
+      IF v_target_fund_id IS NOT NULL THEN
+        IF COALESCE(v_existing_status, 'Due') = 'Paid' AND UPPER(TRIM(COALESCE(v_existing_trx, ''))) <> v_trx THEN
+          v_new_paid := COALESCE(v_existing_paid, 0) + v_amount;
+        ELSE
+          v_new_paid := v_amount;
+        END IF;
+
+        UPDATE public.funds
+        SET status = 'Paid',
+            paid_amount = v_new_paid,
+            due_amount = 0,
+            payment_method = v_gateway,
+            transaction_id = NULLIF(v_trx, ''),
+            voucher_no = NULLIF(v_trx, ''),
+            approved_at = v_now,
+            note = v_gateway || ' পেমেন্ট TrxID: ' || v_trx || ' (অনুমোদিত)',
+            data = COALESCE(v_existing_fund_data, '{}'::jsonb) || jsonb_build_object(
+              'status', 'Paid',
+              'paidAmount', v_new_paid,
+              'dueAmount', 0,
+              'paymentMethod', v_gateway,
+              'transactionId', v_trx,
+              'voucherNo', v_trx,
+              'approvedAt', v_now,
+              'notes', v_gateway || ' পেমেন্ট TrxID: ' || v_trx || ' (অনুমোদিত)'
+            )
+        WHERE id = v_target_fund_id;
+      ELSE
+        v_new_fund_id := 'fund_sms_' || extract(epoch from now())::bigint || '_' || substr(md5(random()::text), 1, 5);
+        INSERT INTO public.funds (
+          id, member_id, member_name, amount, paid_amount, due_amount, status,
+          payment_method, transaction_id, voucher_no, date, month, approved_at,
+          note, description, category, data
+        ) VALUES (
+          v_new_fund_id, NEW.member_id, v_member_name, v_amount, v_amount, 0, 'Paid',
+          v_gateway, NULLIF(v_trx, ''), NULLIF(v_trx, ''), to_char(NOW(), 'YYYY-MM-DD'), 'রানিং মাস', v_now,
+          v_gateway || ' SMS পেমেন্ট অনুমোদিত | TrxID: ' || v_trx,
+          v_gateway || ' TrxID: ' || v_trx || ' (' || v_phone || ')',
+          'মাসিক চাঁদা',
+          jsonb_build_object(
+            'id', v_new_fund_id,
+            'memberId', NEW.member_id,
+            'memberName', v_member_name,
+            'phone', v_phone,
+            'designation', COALESCE(NEW.designation, 'সাধারণ সদস্য'),
+            'amount', v_amount,
+            'paidAmount', v_amount,
+            'dueAmount', 0,
+            'status', 'Paid',
+            'paymentMethod', v_gateway,
+            'transactionId', v_trx,
+            'voucherNo', v_trx,
+            'date', to_char(NOW(), 'YYYY-MM-DD'),
+            'month', 'রানিং মাস',
+            'category', 'মাসিক চাঁদা',
+            'type', 'income',
+            'approvedAt', v_now
+          )
+        );
+      END IF;
+
+      -- Update Card View Net Balance in settings atomically
+      SELECT COALESCE(amount, NULLIF(value, '')::NUMERIC, 0) INTO v_current_net
+      FROM public.settings WHERE id = 'pms_manual_net_balance';
+      v_next_net := COALESCE(v_current_net, 0) + v_amount;
+
+      INSERT INTO public.settings (id, key, value, amount, updated_at)
+      VALUES ('pms_manual_net_balance', 'net_balance', v_next_net::TEXT, v_next_net, NOW())
+      ON CONFLICT (id) DO UPDATE
+      SET amount = COALESCE(public.settings.amount, 0) + v_amount,
+          value = (COALESCE(public.settings.amount, 0) + v_amount)::TEXT,
+          updated_at = NOW();
+    END IF;
+
+    NEW.funds_applied := true;
+    NEW.credited_amount := v_amount;
+    NEW.reviewed_at := COALESCE(NULLIF(NEW.reviewed_at, ''), v_now);
+    NEW.reviewed_by := v_reviewer;
+    NEW.sms_verified := COALESCE(NEW.sms_verified, (v_reviewer NOT ILIKE '%Admin%'));
+    NEW.matched_at := COALESCE(NULLIF(NEW.matched_at, ''), v_now);
+    NEW.data := COALESCE(NEW.data, '{}'::jsonb) || jsonb_build_object(
+      'status', 'approved',
+      'fundsApplied', true,
+      'creditedAmount', v_amount,
+      'reviewedAt', NEW.reviewed_at,
+      'reviewedBy', NEW.reviewed_by,
+      'smsVerified', NEW.sms_verified,
+      'matchedAt', NEW.matched_at
+    );
+  END IF;
+
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_pending_payment_auto_approval ON public.pending_payments;
+CREATE TRIGGER trg_pending_payment_auto_approval
+  BEFORE INSERT OR UPDATE ON public.pending_payments
+  FOR EACH ROW
+  EXECUTE FUNCTION public.handle_pending_payment_auto_approval();
+
+-- Enable Supabase Realtime Publication for instant Card View updates
+DO $$
+DECLARE
+  rt_tbl text;
+BEGIN
+  FOR rt_tbl IN SELECT unnest(ARRAY['pending_payments', 'funds', 'settings', 'members', 'monthly_expenses', 'app_collections'])
+  LOOP
+    BEGIN
+      EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I;', rt_tbl);
+    EXCEPTION WHEN OTHERS THEN
+      -- Ignore if already added or publication does not exist
+    END;
+  END LOOP;
+END $$;
 `;
 
 /**
@@ -685,6 +892,7 @@ function prepareRecordForSupabase(record: any): any {
   if (record.paidMonths && !record.paid_months) prepared.paid_months = record.paidMonths;
   if (record.dueMonths && !record.due_months) prepared.due_months = record.dueMonths;
   if (record.approvedAt && !record.approved_at) prepared.approved_at = record.approvedAt;
+  if (record.voucherNo && !record.voucher_no) prepared.voucher_no = record.voucherNo;
   if (record.availableTime && !record.available_time) prepared.available_time = record.availableTime;
   if (record.imageUrl && !record.image_url) prepared.image_url = record.imageUrl;
   if (record.orderIndex !== undefined && record.order_index === undefined) prepared.order_index = record.orderIndex;
@@ -698,6 +906,10 @@ function prepareRecordForSupabase(record: any): any {
   if (record.registeredAt && !record.registered_at) prepared.registered_at = record.registeredAt;
   if (record.reviewedAt && !record.reviewed_at) prepared.reviewed_at = record.reviewedAt;
   if (record.reviewedBy && !record.reviewed_by) prepared.reviewed_by = record.reviewedBy;
+  if (record.fundsApplied !== undefined && record.funds_applied === undefined) prepared.funds_applied = record.fundsApplied;
+  if (record.smsVerified !== undefined && record.sms_verified === undefined) prepared.sms_verified = record.smsVerified;
+  if (record.matchedAt && !record.matched_at) prepared.matched_at = record.matchedAt;
+  if (record.creditedAmount !== undefined && record.credited_amount === undefined) prepared.credited_amount = record.creditedAmount;
   if (record.registeredIp && !record.registered_ip) prepared.registered_ip = record.registeredIp;
   if (record.registeredDevice && !record.registered_device) prepared.registered_device = record.registeredDevice;
   if (record.deviceFingerprint && !record.device_fingerprint) prepared.device_fingerprint = record.deviceFingerprint;
@@ -772,6 +984,38 @@ export async function safeSyncToSupabase<T extends { id: string }>(collectionKey
       if (!error) {
         success = true;
         break;
+      }
+      // Fallback: if schema lacks an extra property (e.g. appliedPaymentIds / funds_applied), upsert id + data JSONB
+      if (error.code !== '23505') {
+        const minimalPayload: Record<string, any> = {
+          id: record.id,
+          data: record
+        };
+        if (table === 'funds') {
+          minimalPayload.status = (record as any).status;
+          minimalPayload.member_id = (record as any).memberId;
+          minimalPayload.member_name = (record as any).memberName;
+          minimalPayload.amount = (record as any).amount;
+          minimalPayload.paid_amount = (record as any).paidAmount;
+          minimalPayload.due_amount = (record as any).dueAmount;
+          minimalPayload.payment_method = (record as any).paymentMethod;
+          minimalPayload.transaction_id = (record as any).transactionId;
+        } else if (table === 'pending_payments') {
+          minimalPayload.status = (record as any).status;
+          minimalPayload.user_name = (record as any).userName;
+          minimalPayload.sender_phone = (record as any).senderPhone;
+          minimalPayload.amount = (record as any).amount;
+          minimalPayload.trx_id = (record as any).trxId;
+          minimalPayload.transaction_id = (record as any).transactionId;
+          minimalPayload.gateway = (record as any).gateway;
+          minimalPayload.reviewed_at = (record as any).reviewedAt;
+          minimalPayload.reviewed_by = (record as any).reviewedBy;
+        }
+        const { error: fallbackErr } = await supabase.from(table).upsert(minimalPayload);
+        if (!fallbackErr) {
+          success = true;
+          break;
+        }
       }
     } catch {
       // ignore
@@ -886,10 +1130,18 @@ export async function fetchSupabaseCollection<T>(collectionKey: string): Promise
           if (base.sender_phone && !base.senderPhone) base.senderPhone = base.sender_phone;
           if (base.trx_id && !base.trxId) base.trxId = base.trx_id;
           if (base.transaction_id && !base.transactionId) base.transactionId = base.transaction_id;
+          if (base.voucher_no && !base.voucherNo) base.voucherNo = base.voucher_no;
           if (base.paid_amount !== undefined && base.paidAmount === undefined) base.paidAmount = base.paid_amount;
           if (base.due_amount !== undefined && base.dueAmount === undefined) base.dueAmount = base.due_amount;
           if (base.payment_method && !base.paymentMethod) base.paymentMethod = base.payment_method;
           if (base.submitted_at && !base.submittedAt) base.submittedAt = base.submitted_at;
+          if (base.reviewed_at && !base.reviewedAt) base.reviewedAt = base.reviewed_at;
+          if (base.reviewed_by && !base.reviewedBy) base.reviewedBy = base.reviewed_by;
+          if (base.funds_applied !== undefined && base.fundsApplied === undefined) base.fundsApplied = base.funds_applied;
+          if (base.sms_verified !== undefined && base.smsVerified === undefined) base.smsVerified = base.sms_verified;
+          if (base.matched_at && !base.matchedAt) base.matchedAt = base.matched_at;
+          if (base.credited_amount !== undefined && base.creditedAmount === undefined) base.creditedAmount = base.credited_amount;
+          if (base.approved_at && !base.approvedAt) base.approvedAt = base.approved_at;
           if (base.bound_device_id && !base.boundDeviceId) base.boundDeviceId = base.bound_device_id;
           if (base.bound_ip && !base.boundIp) base.boundIp = base.bound_ip;
           if (base.is_device_locked !== undefined && base.isDeviceLocked === undefined) base.isDeviceLocked = base.is_device_locked;
@@ -1429,3 +1681,227 @@ export function subscribeToAllSupabaseTables(
     return () => {};
   }
 }
+
+/**
+ * Normalizes a Transaction ID for consistent case-insensitive comparison.
+ */
+export function normalizeTrxId(trxId: string | undefined | null): string {
+  return (trxId || '').trim().toUpperCase().replace(/\s+/g, '');
+}
+
+/**
+ * Checks whether a Transaction ID (TrxID) already exists across Supabase
+ * (`pending_payments`, `funds`, `app_collections`) or local cache.
+ * Rejected payment attempts do not block valid resubmissions.
+ */
+export async function checkDuplicateTransactionId(
+  trxId: string,
+  localPendingPayments: any[] = [],
+  localFunds: any[] = []
+): Promise<{
+  isDuplicate: boolean;
+  source?: 'pending' | 'approved' | 'funds';
+  message?: string;
+}> {
+  const cleanTrx = normalizeTrxId(trxId);
+  if (!cleanTrx) return { isDuplicate: false };
+
+  // 1. Check local cache first
+  const localPendingMatch = (Array.isArray(localPendingPayments) ? localPendingPayments : []).find((p: any) => {
+    if (!p || p.status === 'rejected') return false;
+    const candidate = normalizeTrxId(p.trxId || p.trx_id || p.transactionId || p.transaction_id);
+    return candidate === cleanTrx;
+  });
+  if (localPendingMatch) {
+    const isApproved = localPendingMatch.status === 'approved';
+    return {
+      isDuplicate: true,
+      source: isApproved ? 'approved' : 'pending',
+      message: isApproved
+        ? `এই ট্রানজেকশন আইডি (${cleanTrx}) ইতিমধ্যে অনুমোদিত পেমেন্টে ব্যবহৃত হয়েছে! প্রতিটি পেমেন্টের জন্য নতুন ও সঠিক TrxID দিন।`
+        : `এই ট্রানজেকশন আইডি (${cleanTrx}) ইতিমধ্যে যাচাইয়ের জন্য জমা রয়েছে! অনুগ্রহ করে অপেক্ষা করুন অথবা নতুন TrxID দিন।`
+    };
+  }
+
+  const localFundMatch = (Array.isArray(localFunds) ? localFunds : []).find((f: any) => {
+    if (!f) return false;
+    const candidate = normalizeTrxId(f.transactionId || f.transaction_id || f.voucherNo || f.voucher_no);
+    return candidate === cleanTrx;
+  });
+  if (localFundMatch) {
+    return {
+      isDuplicate: true,
+      source: 'funds',
+      message: `এই ট্রানজেকশন আইডি (${cleanTrx}) ইতিমধ্যে তহবিল রেকর্ডে পরিশোধিত হিসেবে সংরক্ষিত আছে! একই TrxID পুনরায় ব্যবহার করা যাবে না।`
+    };
+  }
+
+  // 2. Check live Supabase pending_payments table & app_collections
+  try {
+    const cloudPending = await fetchSupabaseCollection<any>('pendingPayments');
+    if (Array.isArray(cloudPending)) {
+      const match = cloudPending.find((p: any) => {
+        if (!p || p.status === 'rejected') return false;
+        const candidate = normalizeTrxId(p.trxId || p.trx_id || p.transactionId || p.transaction_id);
+        return candidate === cleanTrx;
+      });
+      if (match) {
+        const isApproved = match.status === 'approved';
+        return {
+          isDuplicate: true,
+          source: isApproved ? 'approved' : 'pending',
+          message: isApproved
+            ? `এই ট্রানজেকশন আইডি (${cleanTrx}) ইতিমধ্যে অনুমোদিত পেমেন্টে ব্যবহৃত হয়েছে! একই TrxID পুনরায় জমা দেওয়া যাবে না।`
+            : `এই ট্রানজেকশন আইডি (${cleanTrx}) ইতিমধ্যে অপেক্ষমাণ তালিকায় রয়েছে! অনুগ্রহ করে নতুন TrxID দিন।`
+        };
+      }
+    }
+  } catch {
+    // fallback if offline
+  }
+
+  // 3. Check live Supabase funds table
+  try {
+    const cloudFunds = await fetchSupabaseCollection<any>('funds');
+    if (Array.isArray(cloudFunds)) {
+      const match = cloudFunds.find((f: any) => {
+        if (!f) return false;
+        const candidate = normalizeTrxId(f.transactionId || f.transaction_id || f.voucherNo || f.voucher_no);
+        return candidate === cleanTrx;
+      });
+      if (match) {
+        return {
+          isDuplicate: true,
+          source: 'funds',
+          message: `এই ট্রানজেকশন আইডি (${cleanTrx}) ইতিমধ্যে তহবিল রেকর্ডে ব্যবহৃত হয়েছে! প্রতিটি পেমেন্টের জন্য আলাদা TrxID দিন।`
+        };
+      }
+    }
+  } catch {
+    // fallback if offline
+  }
+
+  return { isDuplicate: false };
+}
+
+/**
+ * Safely submits a new pending payment to Supabase while enforcing strict
+ * duplicate Transaction ID prevention (both pre-check and DB unique constraint).
+ */
+export async function submitPendingPaymentToSupabase(
+  payment: any,
+  localPendingPayments: any[] = [],
+  localFunds: any[] = []
+): Promise<{ success: boolean; duplicate?: boolean; error?: string }> {
+  const cleanTrx = normalizeTrxId(payment?.trxId || payment?.transactionId);
+  if (!cleanTrx) {
+    return { success: false, error: 'সঠিক ট্রানজেকশন আইডি (TrxID) লিখুন' };
+  }
+
+  const normalizedPayment = {
+    ...payment,
+    trxId: cleanTrx,
+    transactionId: cleanTrx,
+    fundsApplied: false
+  };
+
+  // Pre-check across Supabase and local data
+  const dupCheck = await checkDuplicateTransactionId(cleanTrx, localPendingPayments, localFunds);
+  if (dupCheck.isDuplicate) {
+    return {
+      success: false,
+      duplicate: true,
+      error: dupCheck.message || `এই ট্রানজেকশন আইডি (${cleanTrx}) ইতিমধ্যে ব্যবহৃত হয়েছে!`
+    };
+  }
+
+  const prepared = prepareRecordForSupabase(normalizedPayment);
+  let savedToTable = false;
+
+  try {
+    const { error } = await supabase.from('pending_payments').upsert(prepared);
+    if (error) {
+      // Postgres unique_violation (23505) from unique TrxID index
+      if (error.code === '23505' || (error.message || '').toLowerCase().includes('duplicate')) {
+        return {
+          success: false,
+          duplicate: true,
+          error: `এই ট্রানজেকশন আইডি (${cleanTrx}) ইতিমধ্যে ডাটাবেজে সংরক্ষিত রয়েছে! অনুগ্রহ করে নতুন TrxID দিন।`
+        };
+      }
+      // Fallback if table has core schema without newly added optional columns
+      const { error: fallbackErr } = await supabase.from('pending_payments').upsert({
+        id: normalizedPayment.id,
+        user_name: normalizedPayment.userName,
+        member_id: normalizedPayment.memberId,
+        designation: normalizedPayment.designation,
+        sender_phone: normalizedPayment.senderPhone,
+        amount: normalizedPayment.amount,
+        trx_id: cleanTrx,
+        transaction_id: cleanTrx,
+        gateway: normalizedPayment.gateway,
+        status: normalizedPayment.status || 'pending',
+        submitted_at: normalizedPayment.submittedAt,
+        notes: normalizedPayment.notes,
+        data: normalizedPayment
+      });
+      if (fallbackErr) {
+        if (fallbackErr.code === '23505' || (fallbackErr.message || '').toLowerCase().includes('duplicate')) {
+          return {
+            success: false,
+            duplicate: true,
+            error: `এই ট্রানজেকশন আইডি (${cleanTrx}) ইতিমধ্যে ডাটাবেজে সংরক্ষিত রয়েছে! অনুগ্রহ করে নতুন TrxID দিন।`
+          };
+        }
+      } else {
+        savedToTable = true;
+      }
+    } else {
+      savedToTable = true;
+    }
+  } catch {
+    // fallback to app_collections if dedicated table not yet initialized
+  }
+
+  // Backup in app_collections
+  try {
+    const { data: existingDoc } = await supabase
+      .from('app_collections')
+      .select('data')
+      .eq('id', 'pendingPayments')
+      .single();
+
+    let currentList: any[] = Array.isArray(existingDoc?.data) ? existingDoc.data : [];
+    const dupInColl = currentList.some((item: any) => {
+      if (!item || item.id === normalizedPayment.id || item.status === 'rejected') return false;
+      return normalizeTrxId(item.trxId || item.transactionId) === cleanTrx;
+    });
+
+    if (dupInColl) {
+      return {
+        success: false,
+        duplicate: true,
+        error: `এই ট্রানজেকশন আইডি (${cleanTrx}) ইতিমধ্যে ব্যবহৃত হয়েছে!`
+      };
+    }
+
+    const idx = currentList.findIndex((item: any) => item && item.id === normalizedPayment.id);
+    if (idx >= 0) {
+      currentList[idx] = normalizedPayment;
+    } else {
+      currentList.push(normalizedPayment);
+    }
+
+    await supabase.from('app_collections').upsert({
+      id: 'pendingPayments',
+      data: currentList,
+      updated_at: new Date().toISOString()
+    });
+    savedToTable = true;
+  } catch {
+    // ignore
+  }
+
+  return { success: savedToTable };
+}
+

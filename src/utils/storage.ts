@@ -13,7 +13,8 @@ import {
   AidDonationRecord,
   ExtraContributionRecord,
   PaymentGatewayItem,
-  MonthlyExpenseRecord
+  MonthlyExpenseRecord,
+  PendingPayment
 } from '../types';
 import { 
   INITIAL_ORG_PROFILE, 
@@ -54,6 +55,8 @@ const STORAGE_KEYS = {
   EXTRA_MONEY: 'pms_extra_money',
   ADMIN_PIN: 'pms_admin_pin',
   REGISTRATION_QUEUE: 'pms_registration_queue',
+  PENDING_PAYMENTS: 'pms_pending_payments',
+  APPLIED_PAYMENT_TRANSACTIONS: 'pms_applied_payment_transactions',
   PERMANENTLY_DELETED: 'pms_permanently_deleted_records'
 };
 
@@ -591,5 +594,58 @@ export function saveAdminPin(pin: string) {
     localStorage.setItem(STORAGE_KEYS.ADMIN_PIN, pin);
   } catch (e) {
     console.error(e);
+  }
+}
+
+// 15. Pending Payments & Idempotent Applied Transaction Tracking
+export function loadPendingPayments(): PendingPayment[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.PENDING_PAYMENTS);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.filter(item => item && item.id && !isIdPermanentlyDeleted(item.id));
+      }
+    }
+  } catch (e) {
+    console.error('loadPendingPayments error:', e);
+  }
+  return [];
+}
+
+export function savePendingPayments(payments: PendingPayment[]) {
+  try {
+    const clean = payments.filter(item => item && item.id && !isIdPermanentlyDeleted(item.id));
+    localStorage.setItem(STORAGE_KEYS.PENDING_PAYMENTS, JSON.stringify(clean));
+    notifyStorageChange(STORAGE_KEYS.PENDING_PAYMENTS, clean);
+  } catch (e) {
+    console.error('savePendingPayments error:', e);
+  }
+}
+
+export function loadAppliedPaymentKeys(): string[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.APPLIED_PAYMENT_TRANSACTIONS);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+export function markPaymentKeyApplied(key: string) {
+  if (!key) return;
+  try {
+    const norm = key.trim().toUpperCase();
+    const current = loadAppliedPaymentKeys();
+    if (!current.includes(norm)) {
+      const next = [...current, norm];
+      localStorage.setItem(STORAGE_KEYS.APPLIED_PAYMENT_TRANSACTIONS, JSON.stringify(next));
+    }
+  } catch {
+    // ignore
   }
 }

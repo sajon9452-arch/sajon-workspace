@@ -70,6 +70,7 @@ export interface FundRecord {
   voucherNo?: string;
   paymentMethod?: string;
   transactionId?: string;
+  appliedPaymentIds?: string[];
   totalBalance?: number;
   photoUrl?: string;
   itemPhotoUrl?: string;
@@ -308,7 +309,17 @@ export interface PendingPayment {
   submittedAt: string;
   createdAt?: string;
   reviewedAt?: string;
+  reviewed_at?: string;
   reviewedBy?: string;
+  reviewed_by?: string;
+  fundsApplied?: boolean;
+  funds_applied?: boolean;
+  smsVerified?: boolean;
+  sms_verified?: boolean;
+  matchedAt?: string;
+  matched_at?: string;
+  creditedAmount?: number;
+  credited_amount?: number;
   notes?: string;
 }
 

@@ -83,9 +83,12 @@ import {
   syncOrgProfileToSupabase,
   syncPaymentGatewaysToSupabase,
   syncMonthlyExpenseToSupabase,
-  deleteMonthlyExpenseFromSupabase
+  deleteMonthlyExpenseFromSupabase,
+  supabase
 } from './utils/supabaseClient';
 import { initRealTimeDataSync } from './utils/liveSync';
+import { reconcileApprovedPaymentsWithSupabase } from './utils/paymentAutoSync';
+import { savePendingPayments } from './utils/storage';
 
 import { Header } from './components/Header';
 import { BottomNav } from './components/BottomNav';
@@ -536,6 +539,33 @@ export default function App() {
               saveMonthlyExpenses(liveExpenses);
             }
           }
+
+          // 16. Pending Payments & Auto-Approval Reconciliation (External SMS Payment Gateway)
+          if (Array.isArray(cloudData.pendingPayments) && cloudData.pendingPayments.length > 0) {
+            const livePayments = cloudData.pendingPayments.filter((p: any) => p && p.id && !isIdPermanentlyDeleted(p.id));
+            if (livePayments.length > 0) {
+              savePendingPayments(livePayments);
+            }
+          }
+
+          // Reconcile any payments approved by external SMS Payment Gateway immediately
+          const reconciled = await reconcileApprovedPaymentsWithSupabase({
+            members: Array.isArray(cloudData.members) && cloudData.members.length > 0 ? cloudData.members : loadMembers(),
+            currentFunds: Array.isArray(cloudData.funds) && cloudData.funds.length > 0 ? cloudData.funds : loadFunds(),
+            currentManualBalance:
+              cloudData.manualTotalBalance !== undefined && cloudData.manualTotalBalance !== null
+                ? cloudData.manualTotalBalance
+                : loadManualTotalBalance()
+          });
+
+          if (reconciled) {
+            if (reconciled.funds.length > 0) {
+              setFunds(reconciled.funds);
+            }
+            if (reconciled.manualTotalBalance !== null && !isNaN(reconciled.manualTotalBalance)) {
+              setManualTotalBalance(reconciled.manualTotalBalance);
+            }
+          }
         }
       } catch (err) {
         // Fallback to local and server sync
@@ -543,8 +573,70 @@ export default function App() {
     };
     loadFromSupabase();
 
+    // Instant SMS Gateway Approval Reconciliation Watcher (Supabase Realtime + WebView fallback)
+    const syncSmsApprovedPayments = async () => {
+      try {
+        const reconciled = await reconcileApprovedPaymentsWithSupabase({
+          members: loadMembers(),
+          currentFunds: loadFunds(),
+          currentManualBalance: loadManualTotalBalance()
+        });
+        if (reconciled) {
+          if (reconciled.funds.length > 0) {
+            setFunds(reconciled.funds);
+          }
+          if (reconciled.manualTotalBalance !== null && !isNaN(reconciled.manualTotalBalance)) {
+            setManualTotalBalance(reconciled.manualTotalBalance);
+          }
+          if (reconciled.newlyAppliedCount > 0) {
+            window.dispatchEvent(new CustomEvent(PMS_SYNC_EVENT, { detail: { isSmsAutoApproved: true } }));
+          }
+        }
+      } catch {
+        // ignore transient network errors
+      }
+    };
+
+    const smsGatewayChannel = supabase
+      .channel('sms-payment-gateway-realtime-watch')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'pending_payments' },
+        () => {
+          syncSmsApprovedPayments();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'funds' },
+        () => {
+          syncSmsApprovedPayments();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'settings', filter: 'id=eq.pms_manual_net_balance' },
+        () => {
+          syncSmsApprovedPayments();
+        }
+      )
+      .subscribe();
+
+    const smsFallbackInterval = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+        syncSmsApprovedPayments();
+      }
+    }, 6000);
+
+    window.addEventListener('focus', syncSmsApprovedPayments);
+    window.addEventListener('online', syncSmsApprovedPayments);
+
     return () => {
       cleanupLiveSync();
+      clearInterval(smsFallbackInterval);
+      supabase.removeChannel(smsGatewayChannel);
+      window.removeEventListener('focus', syncSmsApprovedPayments);
+      window.removeEventListener('online', syncSmsApprovedPayments);
       window.removeEventListener(PMS_SYNC_EVENT, handleSync);
       window.removeEventListener('storage', handleSync);
     };

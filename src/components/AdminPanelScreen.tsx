@@ -103,8 +103,10 @@ import {
   loadFunds, 
   loadPaymentGateways, 
   savePaymentGateways,
-  markIdAsPermanentlyDeleted
+  markIdAsPermanentlyDeleted,
+  savePendingPayments
 } from '../utils/storage';
+import { approvePendingPaymentManually, reconcileApprovedPaymentsWithSupabase } from '../utils/paymentAutoSync';
 import { INITIAL_PAYMENT_GATEWAYS } from '../data/initialData';
 import { BkashLogo, NagadLogo, RocketLogo } from './PaymentGatewaySection';
 import { 
@@ -283,11 +285,20 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
   const [paymentSuccessToast, setPaymentSuccessToast] = useState<string | null>(null);
   const [copiedTrxId, setCopiedTrxId] = useState<string | null>(null);
 
-  // Load pending payments directly from Supabase in real-time
+  // Load pending payments directly from Supabase in real-time & reconcile auto-approved SMS payments
   const loadPendingPaymentsFromCloud = useCallback(async () => {
     setIsLoadingPayments(true);
     try {
-      const data = await fetchSupabaseCollection<PendingPayment>('pendingPayments');
+      const reconciled = await reconcileApprovedPaymentsWithSupabase({
+        members,
+        currentFunds: funds.length > 0 ? funds : loadFunds(),
+        currentManualBalance: manualTotalBalance ?? null
+      });
+
+      const data = reconciled && reconciled.pendingPayments.length > 0
+        ? reconciled.pendingPayments
+        : await fetchSupabaseCollection<PendingPayment>('pendingPayments');
+
       if (Array.isArray(data)) {
         const sorted = [...data].sort((a, b) => {
           const timeA = new Date(a.submittedAt || a.createdAt || 0).getTime();
@@ -295,13 +306,18 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
           return timeB - timeA;
         });
         setPendingPayments(sorted);
+        savePendingPayments(sorted);
+      }
+
+      if (reconciled?.newlyAppliedCount && onUpdateManualTotalBalance && reconciled.manualTotalBalance !== null) {
+        onUpdateManualTotalBalance(reconciled.manualTotalBalance);
       }
     } catch {
       // ignore
     } finally {
       setIsLoadingPayments(false);
     }
-  }, []);
+  }, [members, funds, manualTotalBalance, onUpdateManualTotalBalance]);
 
   useEffect(() => {
     loadPendingPaymentsFromCloud();
@@ -347,89 +363,34 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
     return list;
   }, [pendingPayments, paymentFilterStatus, paymentSearch]);
 
-  // Requirement 3: Admin Approve action
+  // Requirement 3: Manual Admin Approve Fallback (for edge cases if external SMS Gateway missed a match)
   const handleApprovePayment = async (payment: PendingPayment) => {
     setProcessingPaymentId(payment.id);
     try {
       const allFunds = funds.length > 0 ? [...funds] : loadFunds();
       const numAmount = Number(payment.amount) || 500;
-      const cleanTrx = payment.trxId || payment.transactionId || '';
-      
-      let targetFundIndex = -1;
-      if (payment.memberId) {
-        targetFundIndex = allFunds.findIndex(f => f.memberId === payment.memberId);
-      }
-      if (targetFundIndex === -1 && payment.userName) {
-        const cleanName = payment.userName.trim().toLowerCase();
-        targetFundIndex = allFunds.findIndex(f => f.memberName.trim().toLowerCase() === cleanName);
-      }
-      if (targetFundIndex === -1 && payment.senderPhone) {
-        const cleanP = sanitizePhone(payment.senderPhone);
-        if (cleanP) {
-          targetFundIndex = allFunds.findIndex(f => f.phone && sanitizePhone(f.phone) === cleanP);
-        }
-      }
 
-      let updatedFundRecord: FundRecord;
-      if (targetFundIndex !== -1) {
-        const target = allFunds[targetFundIndex];
-        updatedFundRecord = {
-          ...target,
-          status: 'Paid',
-          paidAmount: numAmount,
-          dueAmount: 0,
-          paymentMethod: payment.gateway,
-          transactionId: cleanTrx,
-          notes: `${payment.gateway || 'অনলাইন'} পেমেন্ট TrxID: ${cleanTrx} (অনুমোদিত)`,
-          voucherNo: cleanTrx,
-          approvedAt: new Date().toISOString()
-        };
-        allFunds[targetFundIndex] = updatedFundRecord;
-      } else {
-        updatedFundRecord = {
-          id: `fund_appr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-          memberId: payment.memberId,
-          memberName: payment.userName || payment.memberName || 'সদস্য',
-          designation: payment.designation || 'সাধারণ সদস্য',
-          phone: payment.senderPhone,
-          senderPhone: payment.senderPhone,
-          amount: numAmount,
-          paidAmount: numAmount,
-          dueAmount: 0,
-          status: 'Paid',
-          paymentMethod: payment.gateway,
-          transactionId: cleanTrx,
-          date: new Date().toISOString().split('T')[0],
-          month: 'রানিং মাস',
-          category: 'মাসিক চাঁদা',
-          type: 'income',
-          description: `${payment.gateway || 'অনলাইন'} TrxID: ${cleanTrx} (${payment.senderPhone})`,
-          notes: `${payment.gateway} পেমেন্ট অনুমোদিত | TrxID: ${cleanTrx}`,
-          voucherNo: cleanTrx,
-          approvedAt: new Date().toISOString()
-        };
-        allFunds.unshift(updatedFundRecord);
-      }
+      const {
+        updatedPayment,
+        changedFundRecord,
+        nextNetBalance
+      } = await approvePendingPaymentManually(
+        payment,
+        allFunds,
+        members,
+        manualTotalBalance ?? null
+      );
 
-      // Automatically update the corresponding member's payment status in main database
-      await safeSyncToSupabase('funds', updatedFundRecord);
-      saveFunds(allFunds);
       if (onEditFundRecord) {
-        await onEditFundRecord(updatedFundRecord);
+        await onEditFundRecord(changedFundRecord);
       }
-
-      // Update payment status in pending_payments
-      const updatedPayment: PendingPayment = {
-        ...payment,
-        status: 'approved',
-        reviewedAt: new Date().toISOString(),
-        reviewedBy: 'Admin'
-      };
-      await safeSyncToSupabase('pendingPayments', updatedPayment);
+      if (onUpdateManualTotalBalance && nextNetBalance !== null) {
+        onUpdateManualTotalBalance(nextNetBalance);
+      }
 
       setPendingPayments(prev => prev.map(p => p.id === payment.id ? updatedPayment : p));
 
-      setPaymentSuccessToast(`সফল! ${payment.userName}-এর ${formatBengaliCurrency(numAmount)} টাকার পেমেন্ট অনুমোদন করা হয়েছে এবং সদস্যের চাঁদা 'পরিশোধিত' হিসেবে আপডেট করা হয়েছে।`);
+      setPaymentSuccessToast(`ফলব্যাক অনুমোদন সফল! ${payment.userName}-এর ${formatBengaliCurrency(numAmount)} টাকা তহবিল ব্যালেন্সে যোগ করা হয়েছে এবং চাঁদা 'পরিশোধিত' হিসেবে আপডেট হয়েছে।`);
       setTimeout(() => setPaymentSuccessToast(null), 4000);
 
       if (typeof window !== 'undefined') {
@@ -450,8 +411,13 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
     setProcessingPaymentId(paymentId);
     try {
       // Discard or delete the request from Supabase pending_payments table
+      markIdAsPermanentlyDeleted(paymentId, 'pendingPayments');
       await safeDeleteFromSupabase('pendingPayments', paymentId);
-      setPendingPayments(prev => prev.filter(p => p.id !== paymentId));
+      setPendingPayments(prev => {
+        const next = prev.filter(p => p.id !== paymentId);
+        savePendingPayments(next);
+        return next;
+      });
       setPaymentSuccessToast('পেমেন্ট রিকোয়েস্টটি সফলভাবে বাতিল করা হয়েছে।');
       setTimeout(() => setPaymentSuccessToast(null), 3000);
 
@@ -4679,14 +4645,14 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
                   <Receipt className="w-5 h-5 text-amber-600" />
                 </div>
                 <div>
-                  <h3 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
+                  <h3 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2 flex-wrap">
                     <span>পেমেন্ট রিকোয়েস্ট যাচাইকরণ ও অনুমোদন</span>
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
-                      লাইভ গেটওয়ে
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                      অটো SMS গেটওয়ে সক্রিয়
                     </span>
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    বিকাশ, নগদ ও রকেটের মাধ্যমে পাঠানো পেমেন্ট TrxID যাচাই করে এক ক্লিকে অনুমোদন বা বাতিল করুন
+                    SMS Payment Gateway স্বয়ংক্রিয়ভাবে TrxID ও টাকা যাচাই করে অনুমোদন ও তহবিল ব্যালেন্স আপডেট করে (বিশেষ প্রয়োজনে ম্যানুয়াল ফলব্যাক অপশন রয়েছে)
                   </p>
                 </div>
               </div>
@@ -4948,7 +4914,7 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
                     </div>
                   </div>
 
-                  {/* Action Buttons: Requirement 3 (Approve / Reject) */}
+                  {/* Action Buttons: Manual Fallback Option (Edge Cases) or Auto-Approval Status */}
                   <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
                     {isPending ? (
                       <>
@@ -4967,24 +4933,28 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
                           type="button"
                           onClick={() => handleApprovePayment(payment)}
                           disabled={isProcessing}
-                          className="flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition shadow-sm cursor-pointer active:scale-95 disabled:opacity-50"
-                          title="পেমেন্ট অনুমোদন করুন এবং সদস্যের চাঁদা পরিশোধিত করুন"
+                          className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition shadow-sm cursor-pointer active:scale-95 disabled:opacity-50"
+                          title="জরুরি ফলব্যাক: SMS গেটওয়ে মিস করলে ম্যানুয়ালভাবে অনুমোদন করুন"
                         >
                           <CheckCircle2 className="w-4 h-4" />
-                          <span>{isProcessing ? 'প্রসেসিং...' : 'অনুমোদন (Approve)'}</span>
+                          <span>{isProcessing ? 'প্রসেসিং...' : 'ম্যানুয়াল অনুমোদন (Fallback)'}</span>
                         </button>
                       </>
                     ) : (
-                      <div className="w-full flex items-center justify-between text-xs text-slate-500 font-bold">
+                      <div className="w-full flex items-center justify-between text-xs text-slate-500 font-bold gap-2">
                         <span className="flex items-center gap-1 text-emerald-700">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>অনুমোদিত ও সদস্যের চাঁদায় যুক্ত</span>
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {((payment.reviewedBy || payment.reviewed_by || '').toLowerCase().includes('admin'))
+                              ? 'অ্যাডমিন ফলব্যাক অনুমোদিত ও ব্যালেন্সে যুক্ত'
+                              : 'SMS গেটওয়ে দ্বারা স্বয়ংক্রিয় অনুমোদিত ও ব্যালেন্সে যুক্ত'}
+                          </span>
                         </span>
                         <button
                           type="button"
                           onClick={() => handleRejectPayment(payment.id)}
                           disabled={isProcessing}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer shrink-0"
                           title="তালিকা থেকে হিস্ট্রি মুছুন"
                         >
                           <Trash2 className="w-3.5 h-3.5" />

@@ -69,7 +69,8 @@ const DEFAULT_INITIAL_COLLECTIONS: Record<string, any> = {
   funds: [],
   notices: [],
   humanitarianActivities: [],
-  supportReports: []
+  supportReports: [],
+  pendingPayments: []
 };
 
 // Helper to push collection updates to Supabase app_collections in the background
@@ -130,7 +131,7 @@ async function syncFromSupabaseServer() {
     }
 
     // 2. Check individual tables
-    const tableKeys = ['members', 'donors', 'funds', 'notices', 'support_members', 'home_slides', 'settings'];
+    const tableKeys = ['members', 'donors', 'funds', 'pending_payments', 'notices', 'support_members', 'home_slides', 'settings'];
     for (const tbl of tableKeys) {
       try {
         const res = await fetch(`${SUPABASE_URL}/rest/v1/${tbl}?select=*`, { headers });
@@ -140,6 +141,7 @@ async function syncFromSupabaseServer() {
             let normalizedKey = tbl;
             if (tbl === 'support_members') normalizedKey = 'supportMembers';
             if (tbl === 'home_slides') normalizedKey = 'homeSlides';
+            if (tbl === 'pending_payments') normalizedKey = 'pendingPayments';
             const changed = mergeCollectionSafely(normalizedKey, rows, false);
             if (changed) {
               dbVersion += 1;
@@ -259,7 +261,8 @@ const PROTECTED_COLLECTIONS = [
   'supportReports',
   'supportMembers',
   'userAccounts',
-  'securityAlerts'
+  'securityAlerts',
+  'pendingPayments'
 ];
 
 /**
