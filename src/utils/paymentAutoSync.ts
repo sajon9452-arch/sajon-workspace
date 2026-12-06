@@ -19,6 +19,7 @@ import {
   supabase,
   syncNetBalanceToSupabase
 } from './supabaseClient';
+import { logActivityNotification } from './activityNotifications';
 
 let isReconcilingPayments = false;
 
@@ -373,6 +374,21 @@ export async function reconcileApprovedPaymentsWithSupabase(options?: {
         markPaymentKeyApplied(`TRX:${cleanTrx}`);
       }
       newlyAppliedCount++;
+
+      // Log activity notification for paid subscription (deterministic ID matches DB trigger)
+      const memberLabel = p.userName || p.memberName || changedRecord.memberName || 'সদস্য';
+      const desigLabel = changedRecord.designation ? ` (${changedRecord.designation})` : '';
+      const monthLabel = changedRecord.paidMonths || changedRecord.month || 'চলতি';
+      await logActivityNotification({
+        id: `notif_pay_${p.id}`,
+        title: 'মাসিক চাঁদা পরিশোধ সফল',
+        message: `${memberLabel}${desigLabel} ${monthLabel} মাসের মাসিক চাঁদা মোট ৳${numAmount} টাকা পরিশোধ করেছেন (${reviewer})।`,
+        actionType: 'payment',
+        sectionKey: 'fund',
+        targetScreen: 'fund',
+        actorName: reviewer,
+        referenceId: p.id
+      });
     }
 
     // Persist synchronized state locally
@@ -469,6 +485,20 @@ export async function approvePendingPaymentManually(
 
   if (idKey) markPaymentKeyApplied(idKey);
   if (cleanTrx) markPaymentKeyApplied(`TRX:${cleanTrx}`);
+
+  const memberLabel = payment.userName || payment.memberName || changedRecord.memberName || 'সদস্য';
+  const desigLabel = changedRecord.designation ? ` (${changedRecord.designation})` : '';
+  const monthLabel = changedRecord.paidMonths || changedRecord.month || 'চলতি';
+  await logActivityNotification({
+    id: `notif_pay_${payment.id}`,
+    title: 'মাসিক চাঁদা পরিশোধ সফল',
+    message: `${memberLabel}${desigLabel} ${monthLabel} মাসের মাসিক চাঁদা মোট ৳${numAmount} টাকা পরিশোধ করেছেন (অ্যাডমিন অনুমোদিত)।`,
+    actionType: 'payment',
+    sectionKey: 'fund',
+    targetScreen: 'fund',
+    actorName: 'অ্যাডমিন',
+    referenceId: payment.id
+  });
 
   return {
     updatedPayment,

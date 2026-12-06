@@ -373,3 +373,46 @@ export interface MonthlyExpenseRecord {
   imageUrl?: string;
   image_url?: string;
 }
+
+export type ActivityNotificationActionType = 'payment' | 'add' | 'edit' | 'delete' | 'update';
+
+export interface ActivityNotification {
+  id: string;
+  title: string;
+  message: string;
+  actionType: ActivityNotificationActionType;
+  action_type?: ActivityNotificationActionType;
+  sectionKey: ActiveScreen | string;
+  section_key?: ActiveScreen | string;
+  targetScreen?: ActiveScreen;
+  target_screen?: ActiveScreen;
+  actorName?: string;
+  actor_name?: string;
+  referenceId?: string;
+  reference_id?: string;
+  createdAt: string;
+  created_at?: string;
+}
+
+export interface AppAudioSettings {
+  id: string;
+  welcomeAudioUrl: string;
+  welcome_audio_url?: string;
+  welcomeAudioEnabled: boolean;
+  welcome_audio_enabled?: boolean;
+  audioUpdatedAt: string;
+  audio_updated_at?: string;
+  welcomeAudioName?: string;
+  welcome_audio_name?: string;
+  notificationSoundUrl: string;
+  notification_sound_url?: string;
+  notificationSoundEnabled: boolean;
+  notification_sound_enabled?: boolean;
+  soundUpdatedAt: string;
+  sound_updated_at?: string;
+  notificationSoundName?: string;
+  notification_sound_name?: string;
+  updatedAt?: string;
+  updated_at?: string;
+}
+

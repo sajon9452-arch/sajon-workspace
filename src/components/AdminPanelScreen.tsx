@@ -52,7 +52,8 @@ import {
   FileCheck,
   ChevronLeft,
   ChevronRight,
-  Landmark
+  Landmark,
+  Volume2
 } from 'lucide-react';
 import { 
   OrganizationProfile, 
@@ -73,7 +74,8 @@ import {
   SupportTeamMember,
   RegistrationQueueItem,
   RegistrationQueueStatus,
-  MonthlyExpenseRecord
+  MonthlyExpenseRecord,
+  AppAudioSettings
 } from '../types';
 import { 
   loadRegistrationQueue, 
@@ -144,6 +146,9 @@ import {
 } from '../utils/supabaseClient';
 import { triggerFullCloudSync, getLocalSyncSnapshot } from '../utils/liveSync';
 import { compressImageFile } from '../utils/imageCompressor';
+import { AdminAudioSettingsPanel } from './AdminAudioSettingsPanel';
+import { logActivityNotification } from '../utils/activityNotifications';
+import { loadCachedAppAudioSettings } from '../utils/audioSettings';
 
 interface AdminPanelScreenProps {
   profile: OrganizationProfile;
@@ -193,6 +198,8 @@ interface AdminPanelScreenProps {
   onDeleteSupportMember?: (id: string) => Promise<void>;
   paymentConfig: PaymentGatewayConfig;
   onUpdatePaymentConfig: (config: PaymentGatewayConfig) => void;
+  audioSettings?: AppAudioSettings;
+  onUpdateAudioSettings?: (next: AppAudioSettings) => void;
   initialTab?: string;
   onBack: () => void;
   onLogout?: () => void;
@@ -246,13 +253,23 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
   onDeleteSupportMember,
   paymentConfig,
   onUpdatePaymentConfig,
+  audioSettings,
+  onUpdateAudioSettings,
   initialTab,
   onBack,
   onLogout
 }) => {
-  const [activeTab, setActiveTab] = useState<'members' | 'donors' | 'registrations' | 'funds' | 'verification' | 'slides' | 'donations' | 'contributions' | 'rules' | 'profile' | 'payments' | 'security' | 'support'>(
+  const [activeTab, setActiveTab] = useState<'members' | 'donors' | 'registrations' | 'funds' | 'verification' | 'slides' | 'donations' | 'contributions' | 'rules' | 'profile' | 'payments' | 'security' | 'audio' | 'support'>(
     (initialTab as any) || 'members'
   );
+  const [fallbackAudioSettings, setFallbackAudioSettings] = useState<AppAudioSettings>(() => audioSettings || loadCachedAppAudioSettings());
+  const effectiveAudioSettings = audioSettings || fallbackAudioSettings;
+  const handleAudioSettingsUpdate = (next: AppAudioSettings) => {
+    setFallbackAudioSettings(next);
+    if (onUpdateAudioSettings) {
+      onUpdateAudioSettings(next);
+    }
+  };
 
   const handleTabChange = (newTab: typeof activeTab) => {
     if (newTab === activeTab) return;
@@ -417,6 +434,14 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
         const next = prev.filter(p => p.id !== paymentId);
         savePendingPayments(next);
         return next;
+      });
+      await logActivityNotification({
+        title: 'পেমেন্ট রিকোয়েস্ট বাতিল',
+        message: 'অ্যাডমিন একটি অযাচাইকৃত পেমেন্ট রিকোয়েস্ট বাতিল/অপসারণ করেছেন।',
+        actionType: 'delete',
+        sectionKey: 'fund',
+        targetScreen: 'fund',
+        referenceId: paymentId
       });
       setPaymentSuccessToast('পেমেন্ট রিকোয়েস্টটি সফলভাবে বাতিল করা হয়েছে।');
       setTimeout(() => setPaymentSuccessToast(null), 3000);
@@ -746,6 +771,15 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
 
       setNoticeMsg(`সদস্য "${item.name}" এর আবেদন সফলভাবে অনুমোদিত হয়েছে। মূল সদস্য তালিকায় যুক্ত হয়েছে এবং ইউনিক ইউজারনেম "@${candidateUsername}" বরাদ্দ দেওয়া হয়েছে।`);
       setTimeout(() => setNoticeMsg(''), 4500);
+
+      await logActivityNotification({
+        title: 'নিবন্ধন আবেদন অনুমোদিত',
+        message: `নতুন সদস্য আবেদনকারী "${item.name}" (@${candidateUsername}) অনুমোদিত হয়েছেন।`,
+        actionType: 'add',
+        sectionKey: 'members',
+        targetScreen: 'members',
+        referenceId: targetMemberId
+      });
     } catch (err) {
       console.error('Registration approval error:', err);
       setErrorMsg('সদস্য অনুমোদন প্রক্রিয়ায় সমস্যা হয়েছে। পুনরায় চেষ্টা করুন।');
@@ -775,6 +809,15 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
 
       setNoticeMsg(`"${item.name}" এর নিবন্ধন আবেদন প্রত্যাখ্যান করা হয়েছে। মূল সদস্য তালিকা সম্পূর্ণ অপরিবর্তিত রয়েছে।`);
       setTimeout(() => setNoticeMsg(''), 3500);
+
+      await logActivityNotification({
+        title: 'নিবন্ধন আবেদন প্রত্যাখ্যাত',
+        message: `অ্যাডমিন "${item.name}" এর নিবন্ধন আবেদন প্রত্যাখ্যান করেছেন।`,
+        actionType: 'delete',
+        sectionKey: 'members',
+        targetScreen: 'members',
+        referenceId: item.id
+      });
     } catch {
       setErrorMsg('প্রত্যাখ্যান প্রক্রিয়ায় সমস্যা হয়েছে');
       setTimeout(() => setErrorMsg(''), 3000);
@@ -796,6 +839,15 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
 
       setNoticeMsg(`আবেদনটি কিউ থেকে সফলভাবে মুছে ফেলা হয়েছে`);
       setTimeout(() => setNoticeMsg(''), 3000);
+
+      await logActivityNotification({
+        title: 'নিবন্ধন আবেদন মুছে ফেলা হয়েছে',
+        message: `অ্যাডমিন "${item.name}" এর নিবন্ধন আবেদন কিউ থেকে অপসারণ করেছেন।`,
+        actionType: 'delete',
+        sectionKey: 'members',
+        targetScreen: 'members',
+        referenceId: item.id
+      });
     } catch {
       setErrorMsg('মুছতে সমস্যা হয়েছে');
       setTimeout(() => setErrorMsg(''), 3000);
@@ -818,6 +870,15 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
       setNoticeMsg(`ব্যবহারকারী @${account.username} (${account.name}) সফলভাবে আনব্লক করা হয়েছে`);
     }
     setTimeout(() => setNoticeMsg(''), 3500);
+
+    await logActivityNotification({
+      title: !isNowBlocked ? 'সদস্য অ্যাকাউন্ট ব্লক' : 'সদস্য অ্যাকাউন্ট সচল',
+      message: `${account.name} (@${account.username}) এর অ্যাকাউন্ট ${!isNowBlocked ? 'ব্লক' : 'পুনরায় সচল (আনব্লক)'} করা হয়েছে।`,
+      actionType: 'edit',
+      sectionKey: 'members',
+      targetScreen: 'members',
+      referenceId: account.id
+    });
   };
 
   // Handle Delete User Account
@@ -831,6 +892,15 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
     await safeDeleteFromSupabase('userAccounts', accountId);
     setNoticeMsg(`ব্যবহারকারী @${username} এর রেকর্ড স্থায়ীভাবে মুছে ফেলা হয়েছে`);
     setTimeout(() => setNoticeMsg(''), 3000);
+
+    await logActivityNotification({
+      title: 'সদস্য অ্যাকাউন্ট অপসারণ',
+      message: `অ্যাডমিন @${username} সদস্য অ্যাকাউন্টটি স্থায়ীভাবে মুছে ফেলেছেন।`,
+      actionType: 'delete',
+      sectionKey: 'members',
+      targetScreen: 'members',
+      referenceId: accountId
+    });
   };
 
   // Handle Resolve Alert
@@ -2901,6 +2971,18 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
         >
           <KeyRound className="w-4 h-4" />
           <span>পিন ও ক্লাউড</span>
+        </button>
+
+        <button
+          onClick={() => handleTabChange('audio')}
+          className={`flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+            activeTab === 'audio'
+              ? 'bg-emerald-700 text-white shadow-xs'
+              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+          }`}
+        >
+          <Volume2 className="w-4 h-4 text-emerald-400" />
+          <span>অডিও ও সাউন্ড</span>
         </button>
       </div>
 
@@ -6101,6 +6183,15 @@ export const AdminPanelScreen: React.FC<AdminPanelScreenProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* 4.1 Audio & Notification Sound Tab */}
+      {activeTab === 'audio' && (
+        <AdminAudioSettingsPanel
+          audioSettings={effectiveAudioSettings}
+          onUpdateAudioSettings={handleAudioSettingsUpdate}
+          onOpenSqlModal={() => setIsSqlModalOpen(true)}
+        />
       )}
 
       {/* 5. Image Slider Management Tab */}

@@ -126,7 +126,9 @@ export const APP_SUPABASE_TABLES: AppTableDefinition[] = [
   { id: 'settings', key: 'settings', label: 'অ্যাপ সেটিংস ও প্রোফাইল', englishLabel: 'Settings & Org Profile', category: 'system', description: 'সংগঠনের প্রোফাইল, লোগো, পেমেন্ট নম্বর ও ব্যালেন্স' },
   { id: 'payment_gateways', key: 'paymentGateways', label: 'পেমেন্ট গেটওয়ে নম্বর', englishLabel: 'Payment Gateways', category: 'finance', description: 'বিকাশ, নগদ, রকেট ও ব্যাংক একাউন্ট নম্বর পরিচালনা' },
   { id: 'registration_queue', key: 'registrationQueue', label: 'নিবন্ধন অনুমোদন কিউ', englishLabel: 'Registration Queue', category: 'security', description: 'অনলাইন সদস্য নিবন্ধন আবেদন ও অনুমোদন অপেক্ষমান তালিকা (১৭তম পৃথক টেবিল)' },
-  { id: 'monthly_expenses', key: 'monthlyExpenses', label: 'মাসিক খরচের রেকর্ড', englishLabel: 'Monthly Expense Records', category: 'finance', description: 'সংগঠনের প্রাতিষ্ঠানিক মাসিক ব্যয়, ভাউচার ও খরচের হিসাব (১৮তম পৃথক টেবিল)' }
+  { id: 'monthly_expenses', key: 'monthlyExpenses', label: 'মাসিক খরচের রেকর্ড', englishLabel: 'Monthly Expense Records', category: 'finance', description: 'সংগঠনের প্রাতিষ্ঠানিক মাসিক ব্যয়, ভাউচার ও খরচের হিসাব (১৮তম পৃথক টেবিল)' },
+  { id: 'activity_notifications', key: 'activityNotifications', label: 'অ্যাক্টিভিটি নোটিফিকেশন', englishLabel: 'Activity Notifications', category: 'system', description: 'সকল আপডেট ও পরিশোধিত চাঁদার লাইভ নোটিফিকেশন ও পপআপ এলার্ট' },
+  { id: 'app_settings', key: 'appSettings', label: 'অডিও ও সাউন্ড সেটিংস', englishLabel: 'App Audio Settings', category: 'system', description: 'স্বাগতম অডিও ও নোটিফিকেশন সাউন্ড (সংগঠন এসএমএস) কনফিগারেশন' }
 ];
 
 // Table names mapping (TypeScript key -> Supabase table names to attempt)
@@ -149,7 +151,9 @@ export const TABLE_CANDIDATES_MAP: Record<string, string[]> = {
   organizationProfile: ['organization_profile', 'organizationProfile', 'settings'],
   paymentGateways: ['payment_gateways', 'paymentGateways'],
   monthlyExpenses: ['monthly_expenses', 'monthlyExpenses', 'expenses'],
-  settings: ['settings', 'organization_profile', 'app_settings'],
+  activityNotifications: ['activity_notifications', 'activityNotifications'],
+  appSettings: ['app_settings', 'appSettings'],
+  settings: ['settings', 'organization_profile'],
   appCollections: ['app_collections', 'appCollections']
 };
 
@@ -553,6 +557,50 @@ CREATE TABLE IF NOT EXISTS public.monthly_expenses (
   data JSONB
 );
 
+-- 21. Activity Notifications (সকল আপডেট ও পরিশোধিত চাঁদার লাইভ নোটিফিকেশন - বকেয়া ব্যতীত)
+CREATE TABLE IF NOT EXISTS public.activity_notifications (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  message TEXT NOT NULL,
+  action_type TEXT DEFAULT 'update',
+  actionType TEXT,
+  section_key TEXT DEFAULT 'home',
+  sectionKey TEXT,
+  target_screen TEXT DEFAULT 'home',
+  targetScreen TEXT,
+  actor_name TEXT,
+  actorName TEXT,
+  reference_id TEXT,
+  referenceId TEXT,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  createdAt TEXT,
+  data JSONB
+);
+
+-- 22. App Audio & Notification Sound Settings (স্বাগতম অডিও ও নোটিফিকেশন সাউন্ড)
+CREATE TABLE IF NOT EXISTS public.app_settings (
+  id TEXT PRIMARY KEY,
+  welcome_audio_url TEXT,
+  welcomeAudioUrl TEXT,
+  welcome_audio_enabled BOOLEAN DEFAULT false,
+  welcomeAudioEnabled BOOLEAN DEFAULT false,
+  audio_updated_at TEXT,
+  audioUpdatedAt TEXT,
+  welcome_audio_name TEXT,
+  welcomeAudioName TEXT,
+  notification_sound_url TEXT,
+  notificationSoundUrl TEXT,
+  notification_sound_enabled BOOLEAN DEFAULT false,
+  notificationSoundEnabled BOOLEAN DEFAULT false,
+  sound_updated_at TEXT,
+  soundUpdatedAt TEXT,
+  notification_sound_name TEXT,
+  notificationSoundName TEXT,
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  updatedAt TEXT,
+  data JSONB
+);
+
 -- ====================================================================
 -- Enable Row Level Security (RLS) & Allow Open App Access
 -- ====================================================================
@@ -566,7 +614,7 @@ BEGIN
       'support_members', 'home_slides', 'aid_donations', 'extra_contributions',
       'humanitarian_activities', 'organization_rules', 'support_reports', 'settings',
       'user_accounts', 'security_alerts', 'registration_queue', 'organization_profile',
-      'payment_gateways', 'monthly_expenses'
+      'payment_gateways', 'monthly_expenses', 'activity_notifications', 'app_settings'
     ])
   LOOP
     EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY;', tbl);
@@ -574,6 +622,34 @@ BEGIN
     EXECUTE format('CREATE POLICY "Public access policy" ON public.%I FOR ALL USING (true) WITH CHECK (true);', tbl);
   END LOOP;
 END $$;
+
+-- ====================================================================
+-- Supabase Storage Bucket & Policies for Audio Uploads (app-audio)
+-- ====================================================================
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('app-audio', 'app-audio', true)
+ON CONFLICT (id) DO UPDATE SET public = true;
+
+DROP POLICY IF EXISTS "Public Read Audio" ON storage.objects;
+CREATE POLICY "Public Read Audio"
+  ON storage.objects FOR SELECT
+  USING (bucket_id = 'app-audio');
+
+DROP POLICY IF EXISTS "Public Upload Audio" ON storage.objects;
+CREATE POLICY "Public Upload Audio"
+  ON storage.objects FOR INSERT
+  WITH CHECK (bucket_id = 'app-audio');
+
+DROP POLICY IF EXISTS "Public Update Audio" ON storage.objects;
+CREATE POLICY "Public Update Audio"
+  ON storage.objects FOR UPDATE
+  USING (bucket_id = 'app-audio')
+  WITH CHECK (bucket_id = 'app-audio');
+
+DROP POLICY IF EXISTS "Public Delete Audio" ON storage.objects;
+CREATE POLICY "Public Delete Audio"
+  ON storage.objects FOR DELETE
+  USING (bucket_id = 'app-audio');
 
 -- ====================================================================
 -- Upgrade Existing Tables Safely & Enforce Duplicate TrxID Prevention
@@ -745,6 +821,37 @@ BEGIN
       'smsVerified', NEW.sms_verified,
       'matchedAt', NEW.matched_at
     );
+
+    -- Log paid subscription notification automatically into activity_notifications
+    BEGIN
+      INSERT INTO public.activity_notifications (
+        id, title, message, action_type, section_key, target_screen, actor_name, reference_id, created_at, data
+      ) VALUES (
+        'notif_pay_' || NEW.id,
+        'মাসিক চাঁদা পরিশোধ সফল',
+        v_member_name || ' (' || v_gateway || ') মোট ৳' || v_amount::TEXT || ' টাকা মাসিক চাঁদা সফলভাবে পরিশোধ করেছেন (TrxID: ' || COALESCE(NULLIF(v_trx, ''), 'N/A') || ')।',
+        'payment',
+        'fund',
+        'fund',
+        v_reviewer,
+        NEW.id,
+        NOW(),
+        jsonb_build_object(
+          'id', 'notif_pay_' || NEW.id,
+          'title', 'মাসিক চাঁদা পরিশোধ সফল',
+          'message', v_member_name || ' (' || v_gateway || ') মোট ৳' || v_amount::TEXT || ' টাকা মাসিক চাঁদা সফলভাবে পরিশোধ করেছেন (TrxID: ' || COALESCE(NULLIF(v_trx, ''), 'N/A') || ')।',
+          'actionType', 'payment',
+          'sectionKey', 'fund',
+          'targetScreen', 'fund',
+          'actorName', v_reviewer,
+          'referenceId', NEW.id,
+          'createdAt', v_now
+        )
+      )
+      ON CONFLICT (id) DO NOTHING;
+    EXCEPTION WHEN undefined_table THEN
+      NULL;
+    END;
   END IF;
 
   RETURN NEW;
@@ -757,12 +864,15 @@ CREATE TRIGGER trg_pending_payment_auto_approval
   FOR EACH ROW
   EXECUTE FUNCTION public.handle_pending_payment_auto_approval();
 
--- Enable Supabase Realtime Publication for instant Card View updates
+-- Enable Supabase Realtime Publication for instant Card View & Notification/Audio updates
 DO $$
 DECLARE
   rt_tbl text;
 BEGIN
-  FOR rt_tbl IN SELECT unnest(ARRAY['pending_payments', 'funds', 'settings', 'members', 'monthly_expenses', 'app_collections'])
+  FOR rt_tbl IN SELECT unnest(ARRAY[
+    'pending_payments', 'funds', 'settings', 'members', 'monthly_expenses',
+    'app_collections', 'activity_notifications', 'app_settings'
+  ])
   LOOP
     BEGIN
       EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I;', rt_tbl);
@@ -961,6 +1071,23 @@ function prepareRecordForSupabase(record: any): any {
   if (record.image_url && !record.imageUrl) prepared.imageUrl = record.image_url;
   if (record.itemPhotoUrl && !record.image_url) prepared.image_url = record.itemPhotoUrl;
   if (record.itemPhotoUrl && !record.item_photo_url) prepared.item_photo_url = record.itemPhotoUrl;
+
+  // Activity notifications mappings
+  if (record.actionType && !record.action_type) prepared.action_type = record.actionType;
+  if (record.sectionKey && !record.section_key) prepared.section_key = record.sectionKey;
+  if (record.targetScreen && !record.target_screen) prepared.target_screen = record.targetScreen;
+  if (record.actorName && !record.actor_name) prepared.actor_name = record.actorName;
+  if (record.referenceId && !record.reference_id) prepared.reference_id = record.referenceId;
+
+  // App audio settings mappings
+  if (record.welcomeAudioUrl !== undefined && record.welcome_audio_url === undefined) prepared.welcome_audio_url = record.welcomeAudioUrl;
+  if (record.welcomeAudioEnabled !== undefined && record.welcome_audio_enabled === undefined) prepared.welcome_audio_enabled = record.welcomeAudioEnabled;
+  if (record.audioUpdatedAt !== undefined && record.audio_updated_at === undefined) prepared.audio_updated_at = record.audioUpdatedAt;
+  if (record.welcomeAudioName !== undefined && record.welcome_audio_name === undefined) prepared.welcome_audio_name = record.welcomeAudioName;
+  if (record.notificationSoundUrl !== undefined && record.notification_sound_url === undefined) prepared.notification_sound_url = record.notificationSoundUrl;
+  if (record.notificationSoundEnabled !== undefined && record.notification_sound_enabled === undefined) prepared.notification_sound_enabled = record.notificationSoundEnabled;
+  if (record.soundUpdatedAt !== undefined && record.sound_updated_at === undefined) prepared.sound_updated_at = record.soundUpdatedAt;
+  if (record.notificationSoundName !== undefined && record.notification_sound_name === undefined) prepared.notification_sound_name = record.notificationSoundName;
 
   return prepared;
 }
@@ -1188,6 +1315,23 @@ export async function fetchSupabaseCollection<T>(collectionKey: string): Promise
           if (base.item_photo_url && !base.imageUrl) base.imageUrl = base.item_photo_url;
           if (base.created_at && !base.createdAt) base.createdAt = base.created_at;
           if (base.createdAt && !base.created_at) base.created_at = base.createdAt;
+
+          // Activity notifications reverse mappings
+          if (base.action_type && !base.actionType) base.actionType = base.action_type;
+          if (base.section_key && !base.sectionKey) base.sectionKey = base.section_key;
+          if (base.target_screen && !base.targetScreen) base.targetScreen = base.target_screen;
+          if (base.actor_name && !base.actorName) base.actorName = base.actor_name;
+          if (base.reference_id && !base.referenceId) base.referenceId = base.reference_id;
+
+          // App audio settings reverse mappings
+          if (base.welcome_audio_url !== undefined && base.welcomeAudioUrl === undefined) base.welcomeAudioUrl = base.welcome_audio_url;
+          if (base.welcome_audio_enabled !== undefined && base.welcomeAudioEnabled === undefined) base.welcomeAudioEnabled = base.welcome_audio_enabled;
+          if (base.audio_updated_at !== undefined && base.audioUpdatedAt === undefined) base.audioUpdatedAt = base.audio_updated_at;
+          if (base.welcome_audio_name !== undefined && base.welcomeAudioName === undefined) base.welcomeAudioName = base.welcome_audio_name;
+          if (base.notification_sound_url !== undefined && base.notificationSoundUrl === undefined) base.notificationSoundUrl = base.notification_sound_url;
+          if (base.notification_sound_enabled !== undefined && base.notificationSoundEnabled === undefined) base.notificationSoundEnabled = base.notification_sound_enabled;
+          if (base.sound_updated_at !== undefined && base.soundUpdatedAt === undefined) base.soundUpdatedAt = base.sound_updated_at;
+          if (base.notification_sound_name !== undefined && base.notificationSoundName === undefined) base.notificationSoundName = base.notification_sound_name;
 
           return base;
         });

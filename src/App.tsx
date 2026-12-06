@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { 
   ActiveScreen, 
   Member, 
@@ -16,7 +16,9 @@ import {
   UserAccount,
   AidDonationRecord,
   ExtraContributionRecord,
-  MonthlyExpenseRecord
+  MonthlyExpenseRecord,
+  ActivityNotification,
+  AppAudioSettings
 } from './types';
 import { 
   loadOrgProfile, 
@@ -89,6 +91,29 @@ import {
 import { initRealTimeDataSync } from './utils/liveSync';
 import { reconcileApprovedPaymentsWithSupabase } from './utils/paymentAutoSync';
 import { savePendingPayments } from './utils/storage';
+import {
+  fetchActivityNotifications,
+  logActivityNotification,
+  computeUnreadNotifications,
+  loadCachedActivityNotifications,
+  saveCachedActivityNotifications,
+  getLastSeenNotificationId,
+  setLastSeenNotificationId,
+  isDueRelatedNotification,
+  PMS_ACTIVITY_NOTIFICATION_EVENT
+} from './utils/activityNotifications';
+import {
+  fetchAppAudioSettings,
+  loadCachedAppAudioSettings,
+  saveCachedAppAudioSettings,
+  playWelcomeAudioIfNeeded,
+  toggleWelcomeAudioPlayback,
+  setAudioMuted,
+  isAudioMuted,
+  getIsWelcomeAudioPlaying,
+  playNotificationSound,
+  PMS_AUDIO_STATE_EVENT
+} from './utils/audioSettings';
 
 import { Header } from './components/Header';
 import { BottomNav } from './components/BottomNav';
@@ -103,6 +128,7 @@ import { AdminPanelScreen } from './components/AdminPanelScreen';
 import { AuthModal } from './components/AuthModal';
 import { AuthGateScreen } from './components/AuthGateScreen';
 import { EmergencyHelplineModal } from './components/EmergencyHelplineModal';
+import { ActivityPopupModal, NotificationFeedDrawer } from './components/ActivityNotificationCenter';
 
 export default function App() {
   const [activeScreen, setActiveScreen] = useState<ActiveScreen>('home');
@@ -155,6 +181,26 @@ export default function App() {
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>('login');
   const [isEmergencyModalOpen, setIsEmergencyModalOpen] = useState(false);
+
+  // Activity Notifications & Global Audio Settings States
+  const [activityNotifications, setActivityNotifications] = useState<ActivityNotification[]>(() => loadCachedActivityNotifications());
+  const [lastSeenNotifId, setLastSeenNotifId] = useState<string | null>(() => getLastSeenNotificationId());
+  const [isNotifPopupOpen, setIsNotifPopupOpen] = useState(false);
+  const [isNotifDrawerOpen, setIsNotifDrawerOpen] = useState(false);
+  const [audioSettings, setAudioSettings] = useState<AppAudioSettings>(() => loadCachedAppAudioSettings());
+  const [isWelcomeAudioPlaying, setIsWelcomeAudioPlaying] = useState<boolean>(() => getIsWelcomeAudioPlaying());
+  const [isAudioMutedState, setIsAudioMutedState] = useState<boolean>(() => isAudioMuted());
+
+  const unreadNotifications = useMemo(
+    () => computeUnreadNotifications(activityNotifications, lastSeenNotifId),
+    [activityNotifications, lastSeenNotifId]
+  );
+
+  const audioSettingsRef = useRef<AppAudioSettings>(audioSettings);
+  audioSettingsRef.current = audioSettings;
+  const isAuthenticatedRef = useRef<boolean>(isAuthenticated);
+  isAuthenticatedRef.current = isAuthenticated;
+  const lastAlertedNotifIdRef = useRef<string | null>(null);
 
   // Requirement 9: Network Connection & Offline State Monitoring
   const [isOffline, setIsOffline] = useState<boolean>(() => {
@@ -642,6 +688,193 @@ export default function App() {
     };
   }, []);
 
+  // Welcome Audio playback on entering the app (keyed by session + audioUpdatedAt)
+  useEffect(() => {
+    if (isAuthenticated && audioSettings.welcomeAudioEnabled && audioSettings.welcomeAudioUrl) {
+      playWelcomeAudioIfNeeded(audioSettings);
+    }
+  }, [isAuthenticated, audioSettings]);
+
+  // Activity Notifications & Audio Settings Sync (Mount, Reconnect, Realtime Insert/Update)
+  const refreshNotificationsAndAudio = useCallback(async (options?: { allowPopup?: boolean }) => {
+    try {
+      const [freshAudio, freshNotifs] = await Promise.all([
+        fetchAppAudioSettings(),
+        fetchActivityNotifications()
+      ]);
+
+      setAudioSettings(freshAudio);
+      saveCachedAppAudioSettings(freshAudio);
+
+      const cleanNotifs = freshNotifs.filter(n => n && n.id && !isDueRelatedNotification(n));
+      setActivityNotifications(cleanNotifs);
+      saveCachedActivityNotifications(cleanNotifs);
+
+      const currentSeenId = getLastSeenNotificationId();
+      const unread = computeUnreadNotifications(cleanNotifs, currentSeenId);
+      if (isAuthenticatedRef.current && unread.length > 0 && options?.allowPopup !== false) {
+        const newestId = unread[0].id;
+        setIsNotifPopupOpen(true);
+        if (lastAlertedNotifIdRef.current !== newestId) {
+          lastAlertedNotifIdRef.current = newestId;
+          playNotificationSound(freshAudio);
+        }
+      }
+    } catch {
+      // keep cached state offline
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshNotificationsAndAudio({ allowPopup: true });
+
+    const handleOnlineReconnect = () => {
+      refreshNotificationsAndAudio({ allowPopup: true });
+    };
+
+    const handleLocalNotifEvent = (e: Event) => {
+      const custom = e as CustomEvent<{ notification?: ActivityNotification; isLocalCreated?: boolean }>;
+      const notif = custom.detail?.notification;
+      if (!notif || isDueRelatedNotification(notif)) return;
+
+      setActivityNotifications(prev => {
+        const merged = [notif, ...prev.filter(n => n.id !== notif.id)].slice(0, 120);
+        saveCachedActivityNotifications(merged);
+        return merged;
+      });
+
+      if (custom.detail?.isLocalCreated) {
+        // Local admin triggered this action; mark seen on this device so admin doesn't get a self-popup
+        setLastSeenNotificationId(notif.id);
+        setLastSeenNotifId(notif.id);
+        lastAlertedNotifIdRef.current = notif.id;
+      } else if (isAuthenticatedRef.current) {
+        setIsNotifPopupOpen(true);
+        if (lastAlertedNotifIdRef.current !== notif.id) {
+          lastAlertedNotifIdRef.current = notif.id;
+          playNotificationSound(audioSettingsRef.current);
+        }
+      }
+    };
+
+    const handleAudioStateChange = (e: Event) => {
+      const custom = e as CustomEvent<{ isWelcomePlaying?: boolean; isMuted?: boolean }>;
+      if (typeof custom.detail?.isWelcomePlaying === 'boolean') {
+        setIsWelcomeAudioPlaying(custom.detail.isWelcomePlaying);
+      } else {
+        setIsWelcomeAudioPlaying(getIsWelcomeAudioPlaying());
+      }
+      if (typeof custom.detail?.isMuted === 'boolean') {
+        setIsAudioMutedState(custom.detail.isMuted);
+      } else {
+        setIsAudioMutedState(isAudioMuted());
+      }
+    };
+
+    const notifAndAudioChannel = supabase
+      .channel('activity-notifications-and-audio-realtime')
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'activity_notifications' },
+        (payload: any) => {
+          const raw = payload?.new;
+          if (!raw) return;
+          const merged = raw.data && typeof raw.data === 'object' ? { ...raw.data, ...raw } : raw;
+          const incoming: ActivityNotification = {
+            id: merged.id,
+            title: merged.title || 'নতুন আপডেট',
+            message: merged.message || '',
+            actionType: merged.action_type || merged.actionType || 'update',
+            sectionKey: merged.section_key || merged.sectionKey || 'home',
+            targetScreen: merged.target_screen || merged.targetScreen || merged.section_key || 'home',
+            actorName: merged.actor_name || merged.actorName || 'অ্যাডমিন',
+            referenceId: merged.reference_id || merged.referenceId,
+            createdAt: merged.created_at || merged.createdAt || new Date().toISOString()
+          };
+          if (!incoming.id || isDueRelatedNotification(incoming)) return;
+
+          setActivityNotifications(prev => {
+            const exists = prev.some(n => n.id === incoming.id);
+            const nextList = exists ? prev : [incoming, ...prev].slice(0, 120);
+            saveCachedActivityNotifications(nextList);
+            return nextList;
+          });
+
+          const currentSeen = getLastSeenNotificationId();
+          if (
+            isAuthenticatedRef.current &&
+            incoming.id !== currentSeen &&
+            lastAlertedNotifIdRef.current !== incoming.id
+          ) {
+            lastAlertedNotifIdRef.current = incoming.id;
+            setIsNotifPopupOpen(true);
+            playNotificationSound(audioSettingsRef.current);
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'app_settings' },
+        () => {
+          fetchAppAudioSettings().then(freshAudio => {
+            setAudioSettings(freshAudio);
+            saveCachedAppAudioSettings(freshAudio);
+          }).catch(() => {});
+        }
+      )
+      .subscribe();
+
+    window.addEventListener('online', handleOnlineReconnect);
+    window.addEventListener(PMS_ACTIVITY_NOTIFICATION_EVENT, handleLocalNotifEvent);
+    window.addEventListener(PMS_AUDIO_STATE_EVENT, handleAudioStateChange);
+
+    return () => {
+      supabase.removeChannel(notifAndAudioChannel);
+      window.removeEventListener('online', handleOnlineReconnect);
+      window.removeEventListener(PMS_ACTIVITY_NOTIFICATION_EVENT, handleLocalNotifEvent);
+      window.removeEventListener(PMS_AUDIO_STATE_EVENT, handleAudioStateChange);
+    };
+  }, [refreshNotificationsAndAudio]);
+
+  const handleAcknowledgeNotifications = useCallback(() => {
+    const latestId = activityNotifications[0]?.id || unreadNotifications[0]?.id || null;
+    if (latestId) {
+      setLastSeenNotificationId(latestId);
+      setLastSeenNotifId(latestId);
+      lastAlertedNotifIdRef.current = latestId;
+    }
+    setIsNotifPopupOpen(false);
+  }, [activityNotifications, unreadNotifications]);
+
+  const handleViewNotification = useCallback((notification: ActivityNotification) => {
+    const latestId = activityNotifications[0]?.id || notification.id;
+    if (latestId) {
+      setLastSeenNotificationId(latestId);
+      setLastSeenNotifId(latestId);
+      lastAlertedNotifIdRef.current = latestId;
+    }
+    setIsNotifPopupOpen(false);
+    setIsNotifDrawerOpen(false);
+
+    const allowedScreens: ActiveScreen[] = ['home', 'members', 'blood', 'fund', 'notices', 'calendar', 'support', 'admin'];
+    const rawTarget = (notification.targetScreen || notification.sectionKey || 'home') as ActiveScreen;
+    const safeTarget: ActiveScreen =
+      rawTarget === 'admin' && !isAdmin
+        ? 'home'
+        : allowedScreens.includes(rawTarget)
+          ? rawTarget
+          : 'home';
+    navigateToScreen(safeTarget);
+  }, [activityNotifications, isAdmin, navigateToScreen]);
+
+  const handleToggleWelcomeAudio = useCallback(() => {
+    toggleWelcomeAudioPlayback(audioSettings);
+  }, [audioSettings]);
+
+  const handleToggleAudioMute = useCallback(() => {
+    setAudioMuted(!isAudioMutedState);
+  }, [isAudioMutedState]);
+
   // 1. Member Handlers
   // Strictly append newly added members to the very bottom in sequential order
   const handleAddMember = async (newMember: Omit<Member, 'id'>): Promise<Member> => {
@@ -678,6 +911,15 @@ export default function App() {
     // Safe sync to Supabase
     await safeSyncToSupabase('members', member);
 
+    await logActivityNotification({
+      title: 'নতুন সদস্য যুক্ত',
+      message: `${member.name} (${member.designation || 'সদস্য'}) কে সংগঠনের সদস্য তালিকায় যুক্ত করা হয়েছে।`,
+      actionType: 'add',
+      sectionKey: 'members',
+      targetScreen: 'members',
+      referenceId: member.id
+    });
+
     return member;
   };
 
@@ -696,9 +938,20 @@ export default function App() {
 
     // Safe sync to Supabase
     await safeSyncToSupabase('members', updatedMember);
+
+    await logActivityNotification({
+      title: 'সদস্য তথ্য সংশোধন',
+      message: `${updatedMember.name} (${updatedMember.designation || 'সদস্য'}) এর প্রোফাইল তথ্য আপডেট করা হয়েছে।`,
+      actionType: 'edit',
+      sectionKey: 'members',
+      targetScreen: 'members',
+      referenceId: updatedMember.id
+    });
   };
 
   const handleDeleteMember = async (id: string): Promise<void> => {
+    const deletedMember = members.find(m => m.id === id);
+
     // 1. Mark permanently deleted in storage registry (cannot be revived)
     markIdAsPermanentlyDeleted(id, 'members');
 
@@ -716,6 +969,15 @@ export default function App() {
 
     // 4. Permanently remove from Supabase cloud database
     await safeDeleteFromSupabase('members', id);
+
+    await logActivityNotification({
+      title: 'সদস্য অপসারণ',
+      message: `${deletedMember?.name || 'একজন সদস্য'} কে সদস্য তালিকা থেকে অপসারণ করা হয়েছে।`,
+      actionType: 'delete',
+      sectionKey: 'members',
+      targetScreen: 'members',
+      referenceId: id
+    });
   };
 
   // 2. Fund Handlers
@@ -729,6 +991,28 @@ export default function App() {
     setFunds(updated);
     saveFunds(updated);
     await safeSyncToSupabase('funds', fund);
+
+    // Strictly exclude "বকেয়া" / Due records from notifications
+    if (fund.status === 'Paid') {
+      await logActivityNotification({
+        title: 'মাসিক চাঁদা পরিশোধ',
+        message: `${fund.memberName || 'সদস্য'} (${fund.designation || 'সদস্য'}) ${fund.paidMonths || fund.month || 'চলতি'} মাসের চাঁদা মোট ৳${fund.paidAmount || fund.amount || 0} টাকা পরিশোধ করেছেন।`,
+        actionType: 'payment',
+        sectionKey: 'fund',
+        targetScreen: 'fund',
+        referenceId: fund.id
+      });
+    } else if (fund.status !== 'Due') {
+      await logActivityNotification({
+        title: 'নতুন তহবিল রেকর্ড',
+        message: `${fund.memberName || fund.category || 'তহবিল'}-এ ৳${fund.amount || 0} টাকার নতুন এন্ট্রি যুক্ত হয়েছে।`,
+        actionType: 'add',
+        sectionKey: 'fund',
+        targetScreen: 'fund',
+        referenceId: fund.id
+      });
+    }
+
     return fund;
   };
 
@@ -746,14 +1030,46 @@ export default function App() {
     setFunds(updated);
     saveFunds(updated);
     await safeSyncToSupabase('funds', updatedFund);
+
+    if (updatedFund.status === 'Paid') {
+      await logActivityNotification({
+        title: 'মাসিক চাঁদা পরিশোধ',
+        message: `${updatedFund.memberName || 'সদস্য'} (${updatedFund.designation || 'সদস্য'}) ${updatedFund.paidMonths || updatedFund.month || 'চলতি'} মাসের চাঁদা মোট ৳${updatedFund.paidAmount || updatedFund.amount || 0} টাকা পরিশোধ করেছেন।`,
+        actionType: 'payment',
+        sectionKey: 'fund',
+        targetScreen: 'fund',
+        referenceId: updatedFund.id
+      });
+    } else if (updatedFund.status !== 'Due') {
+      await logActivityNotification({
+        title: 'তহবিল তথ্য সংশোধন',
+        message: `${updatedFund.memberName || updatedFund.category || 'তহবিল'} এর হিসাব আপডেট করা হয়েছে।`,
+        actionType: 'edit',
+        sectionKey: 'fund',
+        targetScreen: 'fund',
+        referenceId: updatedFund.id
+      });
+    }
   };
 
   const handleDeleteFund = async (id: string): Promise<void> => {
+    const deletedFund = funds.find(f => f.id === id);
     markIdAsPermanentlyDeleted(id, 'funds');
     const updated = funds.filter(f => f.id !== id);
     setFunds(updated);
     saveFunds(updated);
     await safeDeleteFromSupabase('funds', id);
+
+    if (deletedFund?.status !== 'Due') {
+      await logActivityNotification({
+        title: 'তহবিল রেকর্ড অপসারণ',
+        message: `${deletedFund?.memberName || 'একটি'} তহবিল রেকর্ড মুছে ফেলা হয়েছে।`,
+        actionType: 'delete',
+        sectionKey: 'fund',
+        targetScreen: 'fund',
+        referenceId: id
+      });
+    }
   };
 
   const handleToggleFundStatus = async (id: string, newStatus: PaymentStatus): Promise<void> => {
@@ -799,6 +1115,17 @@ export default function App() {
     saveFunds(updated);
     if (changedFund) {
       await safeSyncToSupabase('funds', changedFund);
+      // STRICT RULE: ONLY log notification when marked Paid; NEVER notify when marked Due ("বকেয়া")
+      if (newStatus === 'Paid') {
+        await logActivityNotification({
+          title: 'মাসিক চাঁদা পরিশোধ সফল',
+          message: `${changedFund.memberName || 'সদস্য'} (${changedFund.designation || 'সদস্য'}) ${changedFund.paidMonths || changedFund.month || 'চলতি'} মাসের মাসিক চাঁদা মোট ৳${changedFund.paidAmount || changedFund.amount || 500} টাকা পরিশোধ করেছেন।`,
+          actionType: 'payment',
+          sectionKey: 'fund',
+          targetScreen: 'fund',
+          referenceId: changedFund.id
+        });
+      }
     }
   };
 
@@ -808,18 +1135,42 @@ export default function App() {
     if (amount !== null) {
       syncNetBalanceToSupabase(amount);
     }
+    logActivityNotification({
+      title: 'তহবিল নিট ব্যালেন্স আপডেট',
+      message:
+        amount !== null
+          ? `তহবিলের মোট নিট ব্যালেন্স ৳${amount} টাকায় আপডেট করা হয়েছে।`
+          : 'তহবিলের ম্যানুয়াল নিট ব্যালেন্স রিসেট করা হয়েছে।',
+      actionType: 'update',
+      sectionKey: 'fund',
+      targetScreen: 'fund'
+    });
   };
 
   const handleUpdateMonthlyExpense = (amount: number) => {
     setMonthlyExpense(amount);
     saveMonthlyExpense(amount);
     syncFinancialsToSupabase(amount, extraMoney);
+    logActivityNotification({
+      title: 'মাসিক খরচ হিসাব আপডেট',
+      message: `মাসিক মোট খরচের পরিমাণ ৳${amount} টাকায় আপডেট করা হয়েছে।`,
+      actionType: 'update',
+      sectionKey: 'fund',
+      targetScreen: 'fund'
+    });
   };
 
   const handleUpdateExtraMoney = (amount: number) => {
     setExtraMoney(amount);
     saveExtraMoney(amount);
     syncFinancialsToSupabase(monthlyExpense, amount);
+    logActivityNotification({
+      title: 'অতিরিক্ত ফান্ড আপডেট',
+      message: `অতিরিক্ত ফান্ডের পরিমাণ ৳${amount} টাকায় আপডেট করা হয়েছে।`,
+      actionType: 'update',
+      sectionKey: 'fund',
+      targetScreen: 'fund'
+    });
   };
 
   // 3. Donor Handlers
@@ -834,6 +1185,14 @@ export default function App() {
     saveDonors(updated);
     // Direct sync to Supabase database
     await safeSyncToSupabase('donors', donor);
+    await logActivityNotification({
+      title: 'নতুন রক্তদাতা যুক্ত',
+      message: `${donor.name} (রক্তের গ্রুপ: ${donor.bloodGroup}) কে রক্তদান ডিরেক্টরিতে যুক্ত করা হয়েছে।`,
+      actionType: 'add',
+      sectionKey: 'blood',
+      targetScreen: 'blood',
+      referenceId: donor.id
+    });
     return donor;
   };
 
@@ -843,14 +1202,31 @@ export default function App() {
     saveDonors(updated);
     // Direct sync to Supabase database
     await safeSyncToSupabase('donors', updatedDonor);
+    await logActivityNotification({
+      title: 'রক্তদাতা তথ্য সংশোধন',
+      message: `${updatedDonor.name} (${updatedDonor.bloodGroup}) এর রক্তদাতা তথ্য আপডেট করা হয়েছে।`,
+      actionType: 'edit',
+      sectionKey: 'blood',
+      targetScreen: 'blood',
+      referenceId: updatedDonor.id
+    });
   };
 
   const handleDeleteDonor = async (id: string): Promise<void> => {
+    const deleted = donors.find(d => d.id === id);
     markIdAsPermanentlyDeleted(id, 'donors');
     const updated = donors.filter(d => d.id !== id);
     setDonors(updated);
     saveDonors(updated);
     await safeDeleteFromSupabase('donors', id);
+    await logActivityNotification({
+      title: 'রক্তদাতা অপসারণ',
+      message: `${deleted?.name || 'একজন রক্তদাতা'} কে রক্তদান ডিরেক্টরি থেকে অপসারণ করা হয়েছে।`,
+      actionType: 'delete',
+      sectionKey: 'blood',
+      targetScreen: 'blood',
+      referenceId: id
+    });
   };
 
   // 4. Notice Handlers
@@ -864,15 +1240,32 @@ export default function App() {
     setNotices(updated);
     saveNotices(updated);
     await safeSyncToSupabase('notices', notice);
+    await logActivityNotification({
+      title: 'নতুন নোটিশ প্রকাশিত',
+      message: `"${notice.title}" শিরোনামে একটি নতুন নোটিশ প্রকাশিত হয়েছে।`,
+      actionType: 'add',
+      sectionKey: 'notices',
+      targetScreen: 'notices',
+      referenceId: notice.id
+    });
     return notice;
   };
 
   const handleDeleteNotice = async (id: string): Promise<void> => {
+    const deleted = notices.find(n => n.id === id);
     markIdAsPermanentlyDeleted(id, 'notices');
     const updated = notices.filter(n => n.id !== id);
     setNotices(updated);
     saveNotices(updated);
     await safeDeleteFromSupabase('notices', id);
+    await logActivityNotification({
+      title: 'নোটিশ অপসারণ',
+      message: `"${deleted?.title || 'একটি নোটিশ'}" নোটিশ বোর্ড থেকে মুছে ফেলা হয়েছে।`,
+      actionType: 'delete',
+      sectionKey: 'notices',
+      targetScreen: 'notices',
+      referenceId: id
+    });
   };
 
   // 5. Support Report & Support Team Directory Handlers
@@ -886,6 +1279,14 @@ export default function App() {
     setSupportReports(updated);
     saveSupportReports(updated);
     await safeSyncToSupabase('supportReports', item);
+    await logActivityNotification({
+      title: 'নতুন সহায়তা বার্তা',
+      message: `${item.name || 'সদস্য'} সাপোর্ট সেন্টারে একটি নতুন বার্তা/রিপোর্ট পাঠিয়েছেন।`,
+      actionType: 'add',
+      sectionKey: 'support',
+      targetScreen: 'support',
+      referenceId: item.id
+    });
     return item;
   };
 
@@ -899,6 +1300,14 @@ export default function App() {
     setSupportMembers(updated);
     saveSupportMembers(updated);
     await safeSyncToSupabase('supportMembers', item);
+    await logActivityNotification({
+      title: 'সাপোর্ট টিম সদস্য যুক্ত',
+      message: `${item.name} (${item.designation || 'সাপোর্ট টিম'}) কে সাপোর্ট টিমে যুক্ত করা হয়েছে।`,
+      actionType: 'add',
+      sectionKey: 'support',
+      targetScreen: 'support',
+      referenceId: item.id
+    });
     return item;
   };
 
@@ -907,14 +1316,31 @@ export default function App() {
     setSupportMembers(updated);
     saveSupportMembers(updated);
     await safeSyncToSupabase('supportMembers', updatedMember);
+    await logActivityNotification({
+      title: 'সাপোর্ট টিম তথ্য সংশোধন',
+      message: `${updatedMember.name} এর সাপোর্ট টিম তথ্য আপডেট করা হয়েছে।`,
+      actionType: 'edit',
+      sectionKey: 'support',
+      targetScreen: 'support',
+      referenceId: updatedMember.id
+    });
   };
 
   const handleDeleteSupportMember = async (id: string): Promise<void> => {
+    const deleted = supportMembers.find(m => m.id === id);
     markIdAsPermanentlyDeleted(id, 'supportMembers');
     const updated = supportMembers.filter(m => m.id !== id);
     setSupportMembers(updated);
     saveSupportMembers(updated);
     await safeDeleteFromSupabase('supportMembers', id);
+    await logActivityNotification({
+      title: 'সাপোর্ট টিম সদস্য অপসারণ',
+      message: `${deleted?.name || 'একজন'} কে সাপোর্ট টিম তালিকা থেকে অপসারণ করা হয়েছে।`,
+      actionType: 'delete',
+      sectionKey: 'support',
+      targetScreen: 'support',
+      referenceId: id
+    });
   };
 
   // 5.1 Home Slide Handlers
@@ -925,6 +1351,14 @@ export default function App() {
     setHomeSlides(updated);
     saveHomeSlides(updated);
     await safeSyncToSupabase('homeSlides', slide);
+    await logActivityNotification({
+      title: 'নতুন হোম ব্যানার/স্লাইড যুক্ত',
+      message: `"${slide.title || 'নতুন স্লাইড'}" হোম পেজ স্লাইডারে যুক্ত করা হয়েছে।`,
+      actionType: 'add',
+      sectionKey: 'home',
+      targetScreen: 'home',
+      referenceId: slide.id
+    });
     return slide;
   };
 
@@ -933,14 +1367,31 @@ export default function App() {
     setHomeSlides(updated);
     saveHomeSlides(updated);
     await safeSyncToSupabase('homeSlides', updatedSlide);
+    await logActivityNotification({
+      title: 'হোম ব্যানার/স্লাইড সংশোধন',
+      message: `"${updatedSlide.title || 'হোম স্লাইড'}" এর তথ্য ও ছবি আপডেট করা হয়েছে।`,
+      actionType: 'edit',
+      sectionKey: 'home',
+      targetScreen: 'home',
+      referenceId: updatedSlide.id
+    });
   };
 
   const handleDeleteHomeSlide = async (id: string): Promise<void> => {
+    const deleted = homeSlides.find(s => s.id === id);
     markIdAsPermanentlyDeleted(id, 'homeSlides');
     const updated = homeSlides.filter(s => s.id !== id);
     setHomeSlides(updated);
     saveHomeSlides(updated);
     await safeDeleteFromSupabase('homeSlides', id);
+    await logActivityNotification({
+      title: 'হোম ব্যানার/স্লাইড অপসারণ',
+      message: `"${deleted?.title || 'একটি স্লাইড'}" হোম স্লাইডার থেকে মুছে ফেলা হয়েছে।`,
+      actionType: 'delete',
+      sectionKey: 'home',
+      targetScreen: 'home',
+      referenceId: id
+    });
   };
 
   // 5.2 Aid Donation Record Handlers
@@ -951,6 +1402,14 @@ export default function App() {
     setAidDonations(updated);
     saveAidDonations(updated);
     await safeSyncToSupabase('aidDonations', donation);
+    await logActivityNotification({
+      title: 'নতুন সাহায্য ও অনুদান রেকর্ড',
+      message: `${donation.recipientName} কে ৳${donation.amount || 0} টাকার মানবিক সাহায্য/অনুদান প্রদান করা হয়েছে।`,
+      actionType: 'add',
+      sectionKey: 'home',
+      targetScreen: 'home',
+      referenceId: donation.id
+    });
     return donation;
   };
 
@@ -959,14 +1418,31 @@ export default function App() {
     setAidDonations(updated);
     saveAidDonations(updated);
     await safeSyncToSupabase('aidDonations', updatedDonation);
+    await logActivityNotification({
+      title: 'অনুদান তথ্য সংশোধন',
+      message: `${updatedDonation.recipientName} এর অনুদান রেকর্ড (৳${updatedDonation.amount || 0}) আপডেট করা হয়েছে।`,
+      actionType: 'edit',
+      sectionKey: 'home',
+      targetScreen: 'home',
+      referenceId: updatedDonation.id
+    });
   };
 
   const handleDeleteAidDonation = async (id: string): Promise<void> => {
+    const deleted = aidDonations.find(d => d.id === id);
     markIdAsPermanentlyDeleted(id, 'aidDonations');
     const updated = aidDonations.filter(d => d.id !== id);
     setAidDonations(updated);
     saveAidDonations(updated);
     await safeDeleteFromSupabase('aidDonations', id);
+    await logActivityNotification({
+      title: 'অনুদান রেকর্ড অপসারণ',
+      message: `${deleted?.recipientName || 'একটি'} অনুদান রেকর্ড তালিকা থেকে মুছে ফেলা হয়েছে।`,
+      actionType: 'delete',
+      sectionKey: 'home',
+      targetScreen: 'home',
+      referenceId: id
+    });
   };
 
   // 5.3 Extra Contribution Handlers
@@ -977,6 +1453,14 @@ export default function App() {
     setExtraContributions(updated);
     saveExtraContributions(updated);
     await safeSyncToSupabase('extraContributions', contrib);
+    await logActivityNotification({
+      title: 'নতুন অতিরিক্ত অনুদান যুক্ত',
+      message: `${contrib.donorName || 'দাতা'} এর ৳${contrib.amount || 0} টাকার অতিরিক্ত অবদান যুক্ত হয়েছে।`,
+      actionType: 'add',
+      sectionKey: 'home',
+      targetScreen: 'home',
+      referenceId: contrib.id
+    });
     return contrib;
   };
 
@@ -985,14 +1469,31 @@ export default function App() {
     setExtraContributions(updated);
     saveExtraContributions(updated);
     await safeSyncToSupabase('extraContributions', updatedContrib);
+    await logActivityNotification({
+      title: 'অতিরিক্ত অনুদান সংশোধন',
+      message: `${updatedContrib.donorName || 'দাতা'} এর অতিরিক্ত অনুদান (৳${updatedContrib.amount || 0}) আপডেট করা হয়েছে।`,
+      actionType: 'edit',
+      sectionKey: 'home',
+      targetScreen: 'home',
+      referenceId: updatedContrib.id
+    });
   };
 
   const handleDeleteExtraContribution = async (id: string): Promise<void> => {
+    const deleted = extraContributions.find(c => c.id === id);
     markIdAsPermanentlyDeleted(id, 'extraContributions');
     const updated = extraContributions.filter(c => c.id !== id);
     setExtraContributions(updated);
     saveExtraContributions(updated);
     await safeDeleteFromSupabase('extraContributions', id);
+    await logActivityNotification({
+      title: 'অতিরিক্ত অনুদান অপসারণ',
+      message: `${deleted?.donorName || 'একটি'} অতিরিক্ত অনুদান রেকর্ড মুছে ফেলা হয়েছে।`,
+      actionType: 'delete',
+      sectionKey: 'home',
+      targetScreen: 'home',
+      referenceId: id
+    });
   };
 
   // 5.4 Organization Rule Handlers
@@ -1003,6 +1504,14 @@ export default function App() {
     setOrganizationRules(updated);
     saveOrganizationRules(updated);
     await safeSyncToSupabase('organizationRules', rule);
+    await logActivityNotification({
+      title: 'নতুন নীতিমালা যুক্ত',
+      message: `"${rule.category || 'সংগঠন নীতিমালা'}" — ${(rule.ruleText || '').slice(0, 60)} নিয়মাবলিতে যুক্ত করা হয়েছে।`,
+      actionType: 'add',
+      sectionKey: 'home',
+      targetScreen: 'home',
+      referenceId: rule.id
+    });
     return rule;
   };
 
@@ -1011,14 +1520,31 @@ export default function App() {
     setOrganizationRules(updated);
     saveOrganizationRules(updated);
     await safeSyncToSupabase('organizationRules', updatedRule);
+    await logActivityNotification({
+      title: 'নীতিমালা সংশোধন',
+      message: `"${updatedRule.category || 'সংগঠন নীতিমালা'}" — ${(updatedRule.ruleText || '').slice(0, 60)} আপডেট করা হয়েছে।`,
+      actionType: 'edit',
+      sectionKey: 'home',
+      targetScreen: 'home',
+      referenceId: updatedRule.id
+    });
   };
 
   const handleDeleteRule = async (id: string): Promise<void> => {
+    const deleted = organizationRules.find(r => r.id === id);
     markIdAsPermanentlyDeleted(id, 'organizationRules');
     const updated = organizationRules.filter(r => r.id !== id);
     setOrganizationRules(updated);
     saveOrganizationRules(updated);
     await safeDeleteFromSupabase('organizationRules', id);
+    await logActivityNotification({
+      title: 'নীতিমালা অপসারণ',
+      message: `"${deleted?.category || 'একটি নীতিমালা'}" তালিকা থেকে অপসারণ করা হয়েছে।`,
+      actionType: 'delete',
+      sectionKey: 'home',
+      targetScreen: 'home',
+      referenceId: id
+    });
   };
 
   // 5.5 Monthly Expenses Handlers (Dedicated 18th Supabase Table: monthly_expenses)
@@ -1044,6 +1570,14 @@ export default function App() {
 
     await syncMonthlyExpenseToSupabase(record);
     syncFinancialsToSupabase({ monthlyExpense: newTotal });
+    await logActivityNotification({
+      title: 'নতুন মাসিক খরচ যুক্ত',
+      message: `${record.itemName} খাতে ৳${record.amount || 0} টাকা খরচ যুক্ত করেছেন ${record.expenseHandlerName || 'অ্যাডমিন'}।`,
+      actionType: 'add',
+      sectionKey: 'fund',
+      targetScreen: 'fund',
+      referenceId: record.id
+    });
     return record;
   };
 
@@ -1059,9 +1593,18 @@ export default function App() {
 
     await syncMonthlyExpenseToSupabase(updatedExp);
     syncFinancialsToSupabase({ monthlyExpense: newTotal });
+    await logActivityNotification({
+      title: 'মাসিক খরচ সংশোধন',
+      message: `${updatedExp.itemName} (৳${updatedExp.amount || 0}) এর খরচের হিসাব আপডেট করা হয়েছে।`,
+      actionType: 'edit',
+      sectionKey: 'fund',
+      targetScreen: 'fund',
+      referenceId: updatedExp.id
+    });
   };
 
   const handleDeleteMonthlyExpense = async (id: string): Promise<void> => {
+    const deleted = monthlyExpenses.find(e => e.id === id);
     markIdAsPermanentlyDeleted(id, 'monthlyExpenses');
     const updated = monthlyExpenses.filter(e => e.id !== id);
     setMonthlyExpenses(updated);
@@ -1073,6 +1616,14 @@ export default function App() {
 
     await deleteMonthlyExpenseFromSupabase(id);
     syncFinancialsToSupabase({ monthlyExpense: newTotal });
+    await logActivityNotification({
+      title: 'মাসিক খরচ অপসারণ',
+      message: `${deleted?.itemName || 'একটি'} মাসিক খরচের রেকর্ড মুছে ফেলা হয়েছে।`,
+      actionType: 'delete',
+      sectionKey: 'fund',
+      targetScreen: 'fund',
+      referenceId: id
+    });
   };
 
   // 6. Organization Profile & Payment Settings
@@ -1080,6 +1631,13 @@ export default function App() {
     setProfile(newProfile);
     saveOrgProfile(newProfile);
     await syncOrgProfileToSupabase(newProfile);
+    await logActivityNotification({
+      title: 'সংগঠনের প্রোফাইল আপডেট',
+      message: `"${newProfile.name}" সংগঠনের প্রোফাইল, ঠিকানা বা পরিচিতি তথ্য আপডেট করা হয়েছে।`,
+      actionType: 'update',
+      sectionKey: 'home',
+      targetScreen: 'home'
+    });
   };
 
   const handleUpdatePaymentConfig = async (newConfig: PaymentGatewayConfig) => {
@@ -1090,6 +1648,13 @@ export default function App() {
       await syncPaymentGatewaysToSupabase(newConfig.gateways);
     }
     await safeSyncToSupabase('settings', { id: 'pms_payment_settings', key: 'payment_settings', data: newConfig });
+    await logActivityNotification({
+      title: 'পেমেন্ট গেটওয়ে নম্বর আপডেট',
+      message: 'সংগঠনের পেমেন্ট গেটওয়ে (বিকাশ/নগদ/রকেট) নম্বর বা সেটিংস আপডেট করা হয়েছে।',
+      actionType: 'update',
+      sectionKey: 'fund',
+      targetScreen: 'fund'
+    });
   };
 
   // Strict Login/Registration Gate: When not authenticated, hide all main app content completely
@@ -1157,6 +1722,13 @@ export default function App() {
         openAuthModal={handleOpenAuthModal}
         openEmergencyModal={handleOpenEmergencyModal}
         onBack={handleGoBack}
+        unreadNotificationCount={unreadNotifications.length}
+        onOpenNotifications={() => setIsNotifDrawerOpen(true)}
+        hasWelcomeAudio={Boolean(audioSettings.welcomeAudioEnabled && audioSettings.welcomeAudioUrl)}
+        isWelcomeAudioPlaying={isWelcomeAudioPlaying}
+        isAudioMutedState={isAudioMutedState}
+        onToggleWelcomeAudio={handleToggleWelcomeAudio}
+        onToggleAudioMute={handleToggleAudioMute}
       />
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-4 py-4 sm:py-6 overflow-x-clip">
@@ -1286,6 +1858,11 @@ export default function App() {
             onDeleteSupportMember={handleDeleteSupportMember}
             paymentConfig={paymentConfig}
             onUpdatePaymentConfig={handleUpdatePaymentConfig}
+            audioSettings={audioSettings}
+            onUpdateAudioSettings={(next) => {
+              setAudioSettings(next);
+              saveCachedAppAudioSettings(next);
+            }}
             initialTab={adminActiveTab}
             onBack={handleGoBack}
             onLogout={handleAdminLogout}
@@ -1318,6 +1895,27 @@ export default function App() {
         isOpen={isEmergencyModalOpen}
         onClose={handleCloseEmergencyModal}
         profile={profile}
+      />
+
+      {/* Attractive Activity Popup Alert Modal */}
+      <ActivityPopupModal
+        unreadNotifications={unreadNotifications}
+        isOpen={isNotifPopupOpen}
+        onView={handleViewNotification}
+        onAcknowledge={handleAcknowledgeNotifications}
+      />
+
+      {/* Notification Bell & Card Feed Drawer */}
+      <NotificationFeedDrawer
+        isOpen={isNotifDrawerOpen}
+        notifications={activityNotifications}
+        lastSeenId={lastSeenNotifId}
+        unreadCount={unreadNotifications.length}
+        hasNotificationSound={Boolean(audioSettings.notificationSoundEnabled && audioSettings.notificationSoundUrl)}
+        onClose={() => setIsNotifDrawerOpen(false)}
+        onSelectNotification={handleViewNotification}
+        onMarkAllRead={handleAcknowledgeNotifications}
+        onRefresh={() => refreshNotificationsAndAudio({ allowPopup: false })}
       />
     </div>
   );

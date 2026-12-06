@@ -8,7 +8,12 @@ import {
   LogOut, 
   UserPlus, 
   KeyRound, 
-  Eye
+  Eye,
+  Bell,
+  Volume2,
+  VolumeX,
+  Play,
+  Pause
 } from 'lucide-react';
 import { ActiveScreen, OrganizationProfile, UserAccount } from '../types';
 
@@ -26,6 +31,13 @@ interface HeaderProps {
   openAuthModal: (mode?: 'login' | 'register') => void;
   openEmergencyModal: () => void;
   onBack?: () => void;
+  unreadNotificationCount?: number;
+  onOpenNotifications?: () => void;
+  hasWelcomeAudio?: boolean;
+  isWelcomeAudioPlaying?: boolean;
+  isAudioMutedState?: boolean;
+  onToggleWelcomeAudio?: () => void;
+  onToggleAudioMute?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -42,6 +54,13 @@ export const Header: React.FC<HeaderProps> = ({
   openAuthModal,
   openEmergencyModal,
   onBack,
+  unreadNotificationCount = 0,
+  onOpenNotifications,
+  hasWelcomeAudio = false,
+  isWelcomeAudioPlaying = false,
+  isAudioMutedState = false,
+  onToggleWelcomeAudio,
+  onToggleAudioMute,
 }) => {
   const handleLogout = () => {
     setIsAdmin(false);
@@ -130,6 +149,60 @@ export const Header: React.FC<HeaderProps> = ({
 
         {/* Action Controls */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Appended Welcome Audio Play/Pause & Mute Control */}
+          {(hasWelcomeAudio || isAudioMutedState) && (
+            <div className="flex items-center gap-1 bg-white/10 border border-white/15 rounded-xl p-0.5 backdrop-blur-sm">
+              {hasWelcomeAudio && onToggleWelcomeAudio && (
+                <button
+                  type="button"
+                  onClick={onToggleWelcomeAudio}
+                  className="p-1.5 rounded-lg hover:bg-white/15 text-emerald-100 hover:text-white transition cursor-pointer active:scale-95"
+                  title={isWelcomeAudioPlaying ? 'স্বাগতম অডিও থামান' : 'স্বাগতম অডিও চালু করুন'}
+                  aria-label={isWelcomeAudioPlaying ? 'অডিও থামান' : 'অডিও চালু করুন'}
+                >
+                  {isWelcomeAudioPlaying ? (
+                    <Pause className="w-3.5 h-3.5 text-amber-300" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5 text-emerald-200" />
+                  )}
+                </button>
+              )}
+              {onToggleAudioMute && (
+                <button
+                  type="button"
+                  onClick={onToggleAudioMute}
+                  className="p-1.5 rounded-lg hover:bg-white/15 text-emerald-100 hover:text-white transition cursor-pointer active:scale-95"
+                  title={isAudioMutedState ? 'সাউন্ড আনমিউট করুন' : 'সাউন্ড মিউট করুন'}
+                  aria-label={isAudioMutedState ? 'আনমিউট করুন' : 'মিউট করুন'}
+                >
+                  {isAudioMutedState ? (
+                    <VolumeX className="w-3.5 h-3.5 text-rose-300" />
+                  ) : (
+                    <Volume2 className="w-3.5 h-3.5 text-emerald-200" />
+                  )}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Appended Notification Bell */}
+          {onOpenNotifications && (
+            <button
+              type="button"
+              onClick={onOpenNotifications}
+              className="relative p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/15 transition cursor-pointer active:scale-95 backdrop-blur-sm"
+              title="লাইভ নোটিফিকেশন ও আপডেট দেখুন"
+              aria-label="নোটিফিকেশন"
+            >
+              <Bell className={`w-4 h-4 ${unreadNotificationCount > 0 ? 'text-amber-300 animate-pulse' : 'text-emerald-100'}`} />
+              {unreadNotificationCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center shadow-sm ring-1 ring-white">
+                  {unreadNotificationCount > 9 ? '9+' : unreadNotificationCount}
+                </span>
+              )}
+            </button>
+          )}
+
           {activeScreen !== 'home' && (
             <button
               onClick={() => (onBack ? onBack() : setActiveScreen('home'))}
