@@ -446,11 +446,21 @@ export default function App() {
       try {
         const cloudData = await pullAllDataFromSupabase();
         if (cloudData && typeof cloudData === 'object') {
-          // 1. Members
+          // 1. Members (Non-destructive ID merge so older members are never overwritten by partial snapshots)
           if (Array.isArray(cloudData.members) && cloudData.members.length > 0) {
-            const liveMembers = sortMembersOldestFirst(
-              cloudData.members.filter((m: any) => m && m.id && !isIdPermanentlyDeleted(m.id))
-            );
+            const mergedMap = new Map<string, Member>();
+            for (const localMem of loadMembers()) {
+              if (localMem && localMem.id && !isIdPermanentlyDeleted(localMem.id)) {
+                mergedMap.set(localMem.id, localMem);
+              }
+            }
+            for (const cloudMem of cloudData.members) {
+              if (cloudMem && cloudMem.id && !isIdPermanentlyDeleted(cloudMem.id)) {
+                const existing = mergedMap.get(cloudMem.id);
+                mergedMap.set(cloudMem.id, existing ? { ...existing, ...cloudMem } : cloudMem);
+              }
+            }
+            const liveMembers = sortMembersOldestFirst(Array.from(mergedMap.values()));
             if (liveMembers.length > 0) {
               setMembers(liveMembers);
               saveMembers(liveMembers);
@@ -879,15 +889,29 @@ export default function App() {
   // Strictly append newly added members to the very bottom in sequential order
   const handleAddMember = async (newMember: Omit<Member, 'id'>): Promise<Member> => {
     const id = `m-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-    
+
+    // Merge React state and localStorage so no existing member can ever be dropped due to stale state
+    const baseMap = new Map<string, Member>();
+    for (const m of loadMembers()) {
+      if (m && m.id && !isIdPermanentlyDeleted(m.id)) {
+        baseMap.set(m.id, m);
+      }
+    }
+    for (const m of members) {
+      if (m && m.id && !isIdPermanentlyDeleted(m.id)) {
+        baseMap.set(m.id, m);
+      }
+    }
+    const currentMembers = Array.from(baseMap.values());
+
     // Ensure strict bottom sequential serial
     let maxSerial = 0;
-    members.forEach(m => {
+    currentMembers.forEach(m => {
       if (typeof m.serial === 'number' && !isNaN(m.serial) && m.serial > maxSerial) {
         maxSerial = m.serial;
       }
     });
-    const serial = Math.max(maxSerial, members.length) + 1;
+    const serial = Math.max(maxSerial, currentMembers.length) + 1;
 
     const member: Member = {
       ...newMember,
@@ -896,9 +920,18 @@ export default function App() {
       createdAt: new Date().toISOString()
     };
 
-    // Append to the bottom
-    const updatedMembers = sortMembersOldestFirst([...members, member]);
-    setMembers(updatedMembers);
+    // Append to the bottom cleanly without losing any existing member
+    const updatedMembers = sortMembersOldestFirst([...currentMembers, member]);
+    setMembers(prev => {
+      const nextMap = new Map<string, Member>();
+      for (const m of updatedMembers) nextMap.set(m.id, m);
+      for (const m of prev) {
+        if (m && m.id && !isIdPermanentlyDeleted(m.id) && !nextMap.has(m.id)) {
+          nextMap.set(m.id, m);
+        }
+      }
+      return sortMembersOldestFirst(Array.from(nextMap.values()));
+    });
     saveMembers(updatedMembers);
 
     // Auto-sync into Fund section immediately so no member is missing
@@ -908,7 +941,7 @@ export default function App() {
       return synced;
     });
 
-    // Safe sync to Supabase
+    // Safe sync to Supabase (app_collections + members table)
     await safeSyncToSupabase('members', member);
 
     await logActivityNotification({

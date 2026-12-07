@@ -1,4 +1,5 @@
 import { PMS_SYNC_EVENT } from './storage';
+import { sortMembersOldestFirst } from './helpers';
 import { 
   subscribeToAllSupabaseTables, 
   pullAllDataFromSupabase, 
@@ -139,23 +140,81 @@ export function applyRemoteSyncSnapshot(remoteData: Record<string, any>, remoteV
   if (!remoteData || typeof remoteData !== 'object' || typeof window === 'undefined') return;
 
   const deletedIds = new Set(getDeletedIds());
+  if (Array.isArray(remoteData.permanentlyDeleted)) {
+    for (const delId of remoteData.permanentlyDeleted) {
+      if (typeof delId === 'string' && delId) {
+        deletedIds.add(delId);
+      }
+    }
+    try {
+      localStorage.setItem(
+        LIVE_SYNC_STORAGE_KEYS.PERMANENTLY_DELETED,
+        JSON.stringify(Array.from(deletedIds))
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }
+
   let changed = false;
   isApplyingRemoteUpdate = true;
 
+  const normalizeSyncItem = (item: any) => {
+    if (!item || typeof item !== 'object') return item;
+    if (item.data && typeof item.data === 'object') {
+      const cleanedTop: Record<string, any> = {};
+      for (const [k, v] of Object.entries(item)) {
+        if (k !== 'data' && v !== null && v !== undefined) {
+          cleanedTop[k] = v;
+        }
+      }
+      return { ...item.data, ...cleanedTop };
+    }
+    return item;
+  };
+
   try {
     for (const [apiKey, storageKey] of Object.entries(KEY_TO_STORAGE_MAP)) {
+      if (apiKey === 'permanentlyDeleted') continue;
+
       if (remoteData[apiKey] !== undefined) {
         let valueToSave = remoteData[apiKey];
         const existingRaw = localStorage.getItem(storageKey);
 
         // Filter out permanently deleted IDs for array collections
         if (Array.isArray(valueToSave)) {
-          valueToSave = valueToSave.filter((item: any) => {
-            if (item && item.id && deletedIds.has(item.id)) return false;
-            return true;
-          });
+          valueToSave = valueToSave
+            .map(normalizeSyncItem)
+            .filter((item: any) => {
+              if (item && item.id && deletedIds.has(item.id)) return false;
+              return true;
+            });
 
-          // Protection: If incoming remote array is empty, but local storage already has valid records,
+          // Protection 1: Non-destructive ID merge for `members` so partial cloud snapshots never wipe existing members
+          if (apiKey === 'members' && !remoteData._allowEmpty && existingRaw) {
+            try {
+              const parsedExisting = JSON.parse(existingRaw);
+              if (Array.isArray(parsedExisting) && parsedExisting.length > 0) {
+                const mergedMap = new Map<string, any>();
+                for (const ex of parsedExisting) {
+                  if (ex && ex.id && !deletedIds.has(ex.id)) {
+                    mergedMap.set(ex.id, ex);
+                  }
+                }
+                for (const inc of valueToSave) {
+                  if (inc && inc.id && !deletedIds.has(inc.id)) {
+                    const prev = mergedMap.get(inc.id);
+                    mergedMap.set(inc.id, prev ? { ...prev, ...inc } : inc);
+                  }
+                }
+                valueToSave = sortMembersOldestFirst(Array.from(mergedMap.values()));
+              }
+            } catch {
+              // ignore parse error
+            }
+          }
+
+          // Protection 2: If incoming remote array is empty, but local storage already has valid records,
           // NEVER overwrite populated local data with an empty array unless remote payload explicitly permits it.
           if (valueToSave.length === 0 && existingRaw) {
             try {

@@ -142,7 +142,20 @@ async function syncFromSupabaseServer() {
             if (tbl === 'support_members') normalizedKey = 'supportMembers';
             if (tbl === 'home_slides') normalizedKey = 'homeSlides';
             if (tbl === 'pending_payments') normalizedKey = 'pendingPayments';
-            const changed = mergeCollectionSafely(normalizedKey, rows, false);
+            const unpackedRows = rows.map((row: any) => {
+              if (!row || typeof row !== 'object') return row;
+              if (row.data && typeof row.data === 'object') {
+                const cleanedTop: Record<string, any> = {};
+                for (const [k, v] of Object.entries(row)) {
+                  if (k !== 'data' && v !== null && v !== undefined) {
+                    cleanedTop[k] = v;
+                  }
+                }
+                return { ...row.data, ...cleanedTop };
+              }
+              return row;
+            });
+            const changed = mergeCollectionSafely(normalizedKey, unpackedRows, false);
             if (changed) {
               dbVersion += 1;
               dbLastModified = new Date().toISOString();

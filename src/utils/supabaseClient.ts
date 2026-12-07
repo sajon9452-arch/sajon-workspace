@@ -178,6 +178,16 @@ CREATE TABLE IF NOT EXISTS public.members (
   id TEXT PRIMARY KEY,
   name TEXT,
   phone TEXT,
+  area TEXT,
+  status TEXT,
+  join_date TEXT,
+  joinDate TEXT,
+  is_executive BOOLEAN,
+  isExecutive BOOLEAN,
+  is_expatriate BOOLEAN,
+  isExpatriate BOOLEAN,
+  country_status TEXT,
+  countryStatus TEXT,
   blood_group TEXT,
   bloodGroup TEXT,
   designation TEXT,
@@ -654,6 +664,17 @@ CREATE POLICY "Public Delete Audio"
 -- ====================================================================
 -- Upgrade Existing Tables Safely & Enforce Duplicate TrxID Prevention
 -- ====================================================================
+ALTER TABLE public.members ADD COLUMN IF NOT EXISTS area TEXT;
+ALTER TABLE public.members ADD COLUMN IF NOT EXISTS status TEXT;
+ALTER TABLE public.members ADD COLUMN IF NOT EXISTS join_date TEXT;
+ALTER TABLE public.members ADD COLUMN IF NOT EXISTS joinDate TEXT;
+ALTER TABLE public.members ADD COLUMN IF NOT EXISTS is_executive BOOLEAN;
+ALTER TABLE public.members ADD COLUMN IF NOT EXISTS isExecutive BOOLEAN;
+ALTER TABLE public.members ADD COLUMN IF NOT EXISTS is_expatriate BOOLEAN;
+ALTER TABLE public.members ADD COLUMN IF NOT EXISTS isExpatriate BOOLEAN;
+ALTER TABLE public.members ADD COLUMN IF NOT EXISTS country_status TEXT;
+ALTER TABLE public.members ADD COLUMN IF NOT EXISTS countryStatus TEXT;
+
 ALTER TABLE public.funds ADD COLUMN IF NOT EXISTS voucher_no TEXT;
 ALTER TABLE public.funds ADD COLUMN IF NOT EXISTS voucherNo TEXT;
 
@@ -1092,19 +1113,208 @@ function prepareRecordForSupabase(record: any): any {
   return prepared;
 }
 
+function getLocalDeletedIdsSet(): Set<string> {
+  try {
+    if (typeof window === 'undefined') return new Set();
+    const raw = localStorage.getItem('pms_permanently_deleted_records');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return new Set(parsed);
+    }
+  } catch {
+    // ignore
+  }
+  return new Set();
+}
+
+function getLocalMembersCacheForMerge(): any[] {
+  try {
+    if (typeof window === 'undefined') return [];
+    const raw = localStorage.getItem('pms_members_list');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+/**
+ * Unpacks a Supabase row cleanly:
+ * Strips null/undefined top-level columns so Postgres NULL values NEVER overwrite valid JSONB `data` fields.
+ */
+function unpackAndNormalizeSupabaseRow(item: any): any {
+  if (!item || typeof item !== 'object') return item;
+
+  const cleanedTop: Record<string, any> = {};
+  for (const [k, v] of Object.entries(item)) {
+    if (k !== 'data' && v !== null && v !== undefined) {
+      cleanedTop[k] = v;
+    }
+  }
+
+  const base: Record<string, any> =
+    item.data && typeof item.data === 'object'
+      ? { ...item.data, ...cleanedTop }
+      : cleanedTop;
+
+  // Comprehensive snake_case to camelCase mapping
+  if (base.registered_at && !base.registeredAt) base.registeredAt = base.registered_at;
+  if (base.registered_ip && !base.registeredIp) base.registeredIp = base.registered_ip;
+  if (base.registered_device && !base.registeredDevice) base.registeredDevice = base.registered_device;
+  if (base.device_fingerprint && !base.deviceFingerprint) base.deviceFingerprint = base.device_fingerprint;
+  if (base.admin_note && !base.adminNote) base.adminNote = base.admin_note;
+  if (base.approved_member_id && !base.approvedMemberId) base.approvedMemberId = base.approved_member_id;
+  if (base.assigned_username && !base.assignedUsername) base.assignedUsername = base.assigned_username;
+  if (base.photo_url && !base.photoUrl) base.photoUrl = base.photo_url;
+  if (base.blood_group && !base.bloodGroup) base.bloodGroup = base.blood_group;
+  if (base.join_date && !base.joinDate) base.joinDate = base.join_date;
+  if (base.is_executive !== undefined && base.isExecutive === undefined) base.isExecutive = base.is_executive;
+  if (base.is_expatriate !== undefined && base.isExpatriate === undefined) base.isExpatriate = base.is_expatriate;
+  if (base.country_status && !base.countryStatus) base.countryStatus = base.country_status;
+  if (base.created_at && !base.createdAt) base.createdAt = base.created_at;
+  if (base.member_id && !base.memberId) base.memberId = base.member_id;
+  if (base.member_name && !base.memberName) base.memberName = base.member_name;
+  if (base.user_name && !base.userName) base.userName = base.user_name;
+  if (base.sender_phone && !base.senderPhone) base.senderPhone = base.sender_phone;
+  if (base.trx_id && !base.trxId) base.trxId = base.trx_id;
+  if (base.transaction_id && !base.transactionId) base.transactionId = base.transaction_id;
+  if (base.voucher_no && !base.voucherNo) base.voucherNo = base.voucher_no;
+  if (base.paid_amount !== undefined && base.paidAmount === undefined) base.paidAmount = base.paid_amount;
+  if (base.due_amount !== undefined && base.dueAmount === undefined) base.dueAmount = base.due_amount;
+  if (base.payment_method && !base.paymentMethod) base.paymentMethod = base.payment_method;
+  if (base.submitted_at && !base.submittedAt) base.submittedAt = base.submitted_at;
+  if (base.reviewed_at && !base.reviewedAt) base.reviewedAt = base.reviewed_at;
+  if (base.reviewed_by && !base.reviewedBy) base.reviewedBy = base.reviewed_by;
+  if (base.funds_applied !== undefined && base.fundsApplied === undefined) base.fundsApplied = base.funds_applied;
+  if (base.sms_verified !== undefined && base.smsVerified === undefined) base.smsVerified = base.sms_verified;
+  if (base.matched_at && !base.matchedAt) base.matchedAt = base.matched_at;
+  if (base.credited_amount !== undefined && base.creditedAmount === undefined) base.creditedAmount = base.credited_amount;
+  if (base.approved_at && !base.approvedAt) base.approvedAt = base.approved_at;
+  if (base.bound_device_id && !base.boundDeviceId) base.boundDeviceId = base.bound_device_id;
+  if (base.bound_ip && !base.boundIp) base.boundIp = base.bound_ip;
+  if (base.is_device_locked !== undefined && base.isDeviceLocked === undefined) base.isDeviceLocked = base.is_device_locked;
+  if (base.last_login_at && !base.lastLoginAt) base.lastLoginAt = base.last_login_at;
+  if (base.last_login_ip && !base.lastLoginIp) base.lastLoginIp = base.last_login_ip;
+  if (base.last_login_device && !base.lastLoginDevice) base.lastLoginDevice = base.last_login_device;
+  if (base.is_suspicious !== undefined && base.isSuspicious === undefined) base.isSuspicious = base.is_suspicious;
+
+  // Organization profile mappings
+  if (base.established_date && !base.establishedDate) base.establishedDate = base.established_date;
+  if (base.established_year && !base.establishedYear) base.establishedYear = base.established_year;
+  if (base.emergency_contact && !base.emergencyContact) base.emergencyContact = base.emergency_contact;
+  if (base.reg_number && !base.regNumber) base.regNumber = base.reg_number;
+  if (base.facebook_url && !base.facebookUrl) base.facebookUrl = base.facebook_url;
+  if (base.youtube_url && !base.youtubeUrl) base.youtubeUrl = base.youtube_url;
+  if (base.logo_url && !base.logoUrl) base.logoUrl = base.logo_url;
+  if (base.president_name && !base.presidentName) base.presidentName = base.president_name;
+  if (base.general_secretary_name && !base.generalSecretaryName) base.generalSecretaryName = base.general_secretary_name;
+  if (base.finance_secretary_name && !base.financeSecretaryName) base.financeSecretaryName = base.finance_secretary_name;
+
+  // Payment gateways mappings
+  if (base.gateway_name && !base.gatewayName) base.gatewayName = base.gateway_name;
+  if (base.gateway_type && !base.gatewayType) base.gatewayType = base.gateway_type;
+  if (base.account_number && !base.accountNumber) base.accountNumber = base.account_number;
+  if (base.account_type && !base.accountType) base.accountType = base.account_type;
+  if (base.bank_name && !base.bankName) base.bankName = base.bank_name;
+  if (base.branch_name && !base.branchName) base.branchName = base.branch_name;
+  if (base.routing_number && !base.routingNumber) base.routingNumber = base.routing_number;
+  if (base.account_holder && !base.accountHolder) base.accountHolder = base.account_holder;
+  if (base.is_active !== undefined && base.isActive === undefined) base.isActive = base.is_active;
+  if (base.order_index !== undefined && base.orderIndex === undefined) base.orderIndex = base.order_index;
+  if (base.qr_code_url && !base.qrCodeUrl) base.qrCodeUrl = base.qr_code_url;
+  if (base.updated_at && !base.updatedAt) base.updatedAt = base.updated_at;
+
+  // Dedicated 18th Table (monthly_expenses) mappings
+  if (base.expense_handler_name && !base.expenseHandlerName) base.expenseHandlerName = base.expense_handler_name;
+  if (base.expenseHandlerName && !base.expense_handler_name) base.expense_handler_name = base.expenseHandlerName;
+  if (base.expense_handler && !base.expenseHandlerName) base.expenseHandlerName = base.expense_handler;
+  if (base.item_name && !base.itemName) base.itemName = base.item_name;
+  if (base.itemName && !base.item_name) base.item_name = base.itemName;
+  if (base.expense_item && !base.itemName) base.itemName = base.expense_item;
+  if (base.image_url && !base.imageUrl) base.imageUrl = base.image_url;
+  if (base.imageUrl && !base.image_url) base.image_url = base.imageUrl;
+  if (base.item_photo_url && !base.imageUrl) base.imageUrl = base.item_photo_url;
+
+  // Activity notifications reverse mappings
+  if (base.action_type && !base.actionType) base.actionType = base.action_type;
+  if (base.section_key && !base.sectionKey) base.sectionKey = base.section_key;
+  if (base.target_screen && !base.targetScreen) base.targetScreen = base.target_screen;
+  if (base.actor_name && !base.actorName) base.actorName = base.actor_name;
+  if (base.reference_id && !base.referenceId) base.referenceId = base.reference_id;
+
+  // App audio settings reverse mappings
+  if (base.welcome_audio_url !== undefined && base.welcomeAudioUrl === undefined) base.welcomeAudioUrl = base.welcome_audio_url;
+  if (base.welcome_audio_enabled !== undefined && base.welcomeAudioEnabled === undefined) base.welcomeAudioEnabled = base.welcome_audio_enabled;
+  if (base.audio_updated_at !== undefined && base.audioUpdatedAt === undefined) base.audioUpdatedAt = base.audio_updated_at;
+  if (base.welcome_audio_name !== undefined && base.welcomeAudioName === undefined) base.welcomeAudioName = base.welcome_audio_name;
+  if (base.notification_sound_url !== undefined && base.notificationSoundUrl === undefined) base.notificationSoundUrl = base.notification_sound_url;
+  if (base.notification_sound_enabled !== undefined && base.notificationSoundEnabled === undefined) base.notificationSoundEnabled = base.notification_sound_enabled;
+  if (base.sound_updated_at !== undefined && base.soundUpdatedAt === undefined) base.soundUpdatedAt = base.sound_updated_at;
+  if (base.notification_sound_name !== undefined && base.notificationSoundName === undefined) base.notificationSoundName = base.notification_sound_name;
+
+  return base;
+}
+
 /**
  * Universal safe sync to Supabase:
- * 1. Writes to dedicated table (checking candidates like snake_case)
- * 2. Also writes to `app_collections` as a universal safety net
+ * 1. Safely updates `app_collections` FIRST (non-destructive merge, never overwrites existing records on read error)
+ * 2. Also upserts into dedicated table (checking candidates like snake_case)
  */
 export async function safeSyncToSupabase<T extends { id: string }>(collectionKey: string, record: T): Promise<boolean> {
   if (!record || !record.id) return false;
   let success = false;
 
+  // 1. Update in app_collections universal document FIRST so Realtime listeners on dedicated tables always see full list
+  try {
+    const { data: existingDoc, error: collFetchErr } = await supabase
+      .from('app_collections')
+      .select('data')
+      .eq('id', collectionKey)
+      .single();
+
+    // Only write if fetch succeeded OR row doesn't exist yet (PGRST116); never overwrite existing collection on network error
+    if (!collFetchErr || collFetchErr.code === 'PGRST116') {
+      const deletedIds = getLocalDeletedIdsSet();
+      const mergedMap = new Map<string, any>();
+
+      if (collectionKey === 'members') {
+        for (const localMem of getLocalMembersCacheForMerge()) {
+          if (localMem && localMem.id && !deletedIds.has(localMem.id)) {
+            mergedMap.set(localMem.id, localMem);
+          }
+        }
+      }
+
+      if (existingDoc && Array.isArray(existingDoc.data)) {
+        for (const item of existingDoc.data) {
+          if (item && item.id && !deletedIds.has(item.id)) {
+            mergedMap.set(item.id, item);
+          }
+        }
+      }
+
+      mergedMap.set(record.id, record);
+
+      const { error: collUpsertErr } = await supabase.from('app_collections').upsert({
+        id: collectionKey,
+        data: Array.from(mergedMap.values()),
+        updated_at: new Date().toISOString()
+      });
+      if (!collUpsertErr) {
+        success = true;
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  // 2. Attempt write to dedicated candidate tables
   const candidateTables = TABLE_CANDIDATES_MAP[collectionKey] || [collectionKey];
   const prepared = prepareRecordForSupabase(record);
 
-  // 1. Attempt write to candidate tables
   for (const table of candidateTables) {
     try {
       const { error } = await supabase.from(table).upsert(prepared);
@@ -1112,13 +1322,20 @@ export async function safeSyncToSupabase<T extends { id: string }>(collectionKey
         success = true;
         break;
       }
-      // Fallback: if schema lacks an extra property (e.g. appliedPaymentIds / funds_applied), upsert id + data JSONB
+      // Fallback: if schema lacks an extra property (e.g. area / isExecutive / funds_applied), upsert core columns + data JSONB
       if (error.code !== '23505') {
         const minimalPayload: Record<string, any> = {
           id: record.id,
           data: record
         };
-        if (table === 'funds') {
+        if (table === 'members') {
+          minimalPayload.name = (record as any).name;
+          minimalPayload.phone = (record as any).phone;
+          minimalPayload.designation = (record as any).designation;
+          minimalPayload.serial = (record as any).serial;
+          minimalPayload.photo_url = (record as any).photoUrl;
+          minimalPayload.created_at = (record as any).createdAt;
+        } else if (table === 'funds') {
           minimalPayload.status = (record as any).status;
           minimalPayload.member_id = (record as any).memberId;
           minimalPayload.member_name = (record as any).memberName;
@@ -1147,36 +1364,6 @@ export async function safeSyncToSupabase<T extends { id: string }>(collectionKey
     } catch {
       // ignore
     }
-  }
-
-  // 2. Also attempt update in app_collections universal document
-  try {
-    const { data: existingDoc } = await supabase
-      .from('app_collections')
-      .select('data')
-      .eq('id', collectionKey)
-      .single();
-
-    let currentList: any[] = [];
-    if (existingDoc && Array.isArray(existingDoc.data)) {
-      currentList = existingDoc.data;
-    }
-
-    const idx = currentList.findIndex((item: any) => item && item.id === record.id);
-    if (idx >= 0) {
-      currentList[idx] = record;
-    } else {
-      currentList.push(record);
-    }
-
-    await supabase.from('app_collections').upsert({
-      id: collectionKey,
-      data: currentList,
-      updated_at: new Date().toISOString()
-    });
-    success = true;
-  } catch {
-    // ignore
   }
 
   return success;
@@ -1225,139 +1412,71 @@ export async function saveSupabaseCollection<T extends { id: string }>(collectio
 
 /**
  * Safely fetches a collection from Supabase:
- * First checks dedicated tables, then checks app_collections universal table
+ * Reads BOTH dedicated tables AND app_collections and merges them by ID so
+ * partial dedicated table rows (e.g. a newly added member) NEVER hide existing records in app_collections.
  */
 export async function fetchSupabaseCollection<T>(collectionKey: string): Promise<T[] | null> {
   const candidateTables = TABLE_CANDIDATES_MAP[collectionKey] || [collectionKey];
+  const deletedIds = getLocalDeletedIdsSet();
+  let tableRows: any[] = [];
+  let collRows: any[] = [];
 
-  // 1. Try dedicated tables
-  for (const table of candidateTables) {
+  // 1. Fetch from dedicated candidate tables AND app_collections in parallel
+  const fetchTableRows = async () => {
+    for (const table of candidateTables) {
+      try {
+        const { data, error } = await supabase.from(table).select('*').limit(5000);
+        if (!error && Array.isArray(data) && data.length > 0) {
+          tableRows = data.map(unpackAndNormalizeSupabaseRow);
+          break;
+        }
+      } catch {
+        // try next candidate
+      }
+    }
+  };
+
+  const fetchCollRows = async () => {
     try {
-      const { data, error } = await supabase.from(table).select('*').limit(5000);
-      if (!error && Array.isArray(data) && data.length > 0) {
-        // Unpack: if item has 'data' jsonb column, merge it and normalize snake_case
-        const normalized = data.map((item: any) => {
-          const base = (item && item.data && typeof item.data === 'object') 
-            ? { ...item.data, ...item } 
-            : { ...item };
+      const { data: collDoc, error: collErr } = await supabase
+        .from('app_collections')
+        .select('data')
+        .eq('id', collectionKey)
+        .single();
 
-          // Comprehensive snake_case to camelCase mapping
-          if (base.registered_at && !base.registeredAt) base.registeredAt = base.registered_at;
-          if (base.registered_ip && !base.registeredIp) base.registeredIp = base.registered_ip;
-          if (base.registered_device && !base.registeredDevice) base.registeredDevice = base.registered_device;
-          if (base.device_fingerprint && !base.deviceFingerprint) base.deviceFingerprint = base.device_fingerprint;
-          if (base.admin_note && !base.adminNote) base.adminNote = base.admin_note;
-          if (base.approved_member_id && !base.approvedMemberId) base.approvedMemberId = base.approved_member_id;
-          if (base.assigned_username && !base.assignedUsername) base.assignedUsername = base.assigned_username;
-          if (base.photo_url && !base.photoUrl) base.photoUrl = base.photo_url;
-          if (base.blood_group && !base.bloodGroup) base.bloodGroup = base.blood_group;
-          if (base.member_id && !base.memberId) base.memberId = base.member_id;
-          if (base.member_name && !base.memberName) base.memberName = base.member_name;
-          if (base.user_name && !base.userName) base.userName = base.user_name;
-          if (base.sender_phone && !base.senderPhone) base.senderPhone = base.sender_phone;
-          if (base.trx_id && !base.trxId) base.trxId = base.trx_id;
-          if (base.transaction_id && !base.transactionId) base.transactionId = base.transaction_id;
-          if (base.voucher_no && !base.voucherNo) base.voucherNo = base.voucher_no;
-          if (base.paid_amount !== undefined && base.paidAmount === undefined) base.paidAmount = base.paid_amount;
-          if (base.due_amount !== undefined && base.dueAmount === undefined) base.dueAmount = base.due_amount;
-          if (base.payment_method && !base.paymentMethod) base.paymentMethod = base.payment_method;
-          if (base.submitted_at && !base.submittedAt) base.submittedAt = base.submitted_at;
-          if (base.reviewed_at && !base.reviewedAt) base.reviewedAt = base.reviewed_at;
-          if (base.reviewed_by && !base.reviewedBy) base.reviewedBy = base.reviewed_by;
-          if (base.funds_applied !== undefined && base.fundsApplied === undefined) base.fundsApplied = base.funds_applied;
-          if (base.sms_verified !== undefined && base.smsVerified === undefined) base.smsVerified = base.sms_verified;
-          if (base.matched_at && !base.matchedAt) base.matchedAt = base.matched_at;
-          if (base.credited_amount !== undefined && base.creditedAmount === undefined) base.creditedAmount = base.credited_amount;
-          if (base.approved_at && !base.approvedAt) base.approvedAt = base.approved_at;
-          if (base.bound_device_id && !base.boundDeviceId) base.boundDeviceId = base.bound_device_id;
-          if (base.bound_ip && !base.boundIp) base.boundIp = base.bound_ip;
-          if (base.is_device_locked !== undefined && base.isDeviceLocked === undefined) base.isDeviceLocked = base.is_device_locked;
-          if (base.last_login_at && !base.lastLoginAt) base.lastLoginAt = base.last_login_at;
-          if (base.last_login_ip && !base.lastLoginIp) base.lastLoginIp = base.last_login_ip;
-          if (base.last_login_device && !base.lastLoginDevice) base.lastLoginDevice = base.last_login_device;
-          if (base.is_suspicious !== undefined && base.isSuspicious === undefined) base.isSuspicious = base.is_suspicious;
-
-          // Organization profile mappings
-          if (base.established_date && !base.establishedDate) base.establishedDate = base.established_date;
-          if (base.established_year && !base.establishedYear) base.establishedYear = base.established_year;
-          if (base.emergency_contact && !base.emergencyContact) base.emergencyContact = base.emergency_contact;
-          if (base.reg_number && !base.regNumber) base.regNumber = base.reg_number;
-          if (base.facebook_url && !base.facebookUrl) base.facebookUrl = base.facebook_url;
-          if (base.youtube_url && !base.youtubeUrl) base.youtubeUrl = base.youtube_url;
-          if (base.logo_url && !base.logoUrl) base.logoUrl = base.logo_url;
-          if (base.president_name && !base.presidentName) base.presidentName = base.president_name;
-          if (base.general_secretary_name && !base.generalSecretaryName) base.generalSecretaryName = base.general_secretary_name;
-          if (base.finance_secretary_name && !base.financeSecretaryName) base.financeSecretaryName = base.finance_secretary_name;
-
-          // Payment gateways mappings
-          if (base.gateway_name && !base.gatewayName) base.gatewayName = base.gateway_name;
-          if (base.gateway_type && !base.gatewayType) base.gatewayType = base.gateway_type;
-          if (base.account_number && !base.accountNumber) base.accountNumber = base.account_number;
-          if (base.account_type && !base.accountType) base.accountType = base.account_type;
-          if (base.bank_name && !base.bankName) base.bankName = base.bank_name;
-          if (base.branch_name && !base.branchName) base.branchName = base.branch_name;
-          if (base.routing_number && !base.routingNumber) base.routingNumber = base.routing_number;
-          if (base.account_holder && !base.accountHolder) base.accountHolder = base.account_holder;
-          if (base.is_active !== undefined && base.isActive === undefined) base.isActive = base.is_active;
-          if (base.order_index !== undefined && base.orderIndex === undefined) base.orderIndex = base.order_index;
-          if (base.qr_code_url && !base.qrCodeUrl) base.qrCodeUrl = base.qr_code_url;
-          if (base.updated_at && !base.updatedAt) base.updatedAt = base.updated_at;
-
-          // Dedicated 18th Table (monthly_expenses) mappings
-          if (base.expense_handler_name && !base.expenseHandlerName) base.expenseHandlerName = base.expense_handler_name;
-          if (base.expenseHandlerName && !base.expense_handler_name) base.expense_handler_name = base.expenseHandlerName;
-          if (base.expense_handler && !base.expenseHandlerName) base.expenseHandlerName = base.expense_handler;
-          if (base.item_name && !base.itemName) base.itemName = base.item_name;
-          if (base.itemName && !base.item_name) base.item_name = base.itemName;
-          if (base.expense_item && !base.itemName) base.itemName = base.expense_item;
-          if (base.image_url && !base.imageUrl) base.imageUrl = base.image_url;
-          if (base.imageUrl && !base.image_url) base.image_url = base.imageUrl;
-          if (base.item_photo_url && !base.imageUrl) base.imageUrl = base.item_photo_url;
-          if (base.created_at && !base.createdAt) base.createdAt = base.created_at;
-          if (base.createdAt && !base.created_at) base.created_at = base.createdAt;
-
-          // Activity notifications reverse mappings
-          if (base.action_type && !base.actionType) base.actionType = base.action_type;
-          if (base.section_key && !base.sectionKey) base.sectionKey = base.section_key;
-          if (base.target_screen && !base.targetScreen) base.targetScreen = base.target_screen;
-          if (base.actor_name && !base.actorName) base.actorName = base.actor_name;
-          if (base.reference_id && !base.referenceId) base.referenceId = base.reference_id;
-
-          // App audio settings reverse mappings
-          if (base.welcome_audio_url !== undefined && base.welcomeAudioUrl === undefined) base.welcomeAudioUrl = base.welcome_audio_url;
-          if (base.welcome_audio_enabled !== undefined && base.welcomeAudioEnabled === undefined) base.welcomeAudioEnabled = base.welcome_audio_enabled;
-          if (base.audio_updated_at !== undefined && base.audioUpdatedAt === undefined) base.audioUpdatedAt = base.audio_updated_at;
-          if (base.welcome_audio_name !== undefined && base.welcomeAudioName === undefined) base.welcomeAudioName = base.welcome_audio_name;
-          if (base.notification_sound_url !== undefined && base.notificationSoundUrl === undefined) base.notificationSoundUrl = base.notification_sound_url;
-          if (base.notification_sound_enabled !== undefined && base.notificationSoundEnabled === undefined) base.notificationSoundEnabled = base.notification_sound_enabled;
-          if (base.sound_updated_at !== undefined && base.soundUpdatedAt === undefined) base.soundUpdatedAt = base.sound_updated_at;
-          if (base.notification_sound_name !== undefined && base.notificationSoundName === undefined) base.notificationSoundName = base.notification_sound_name;
-
-          return base;
-        });
-        return normalized as T[];
+      if (!collErr && collDoc && Array.isArray(collDoc.data) && collDoc.data.length > 0) {
+        collRows = collDoc.data.map(unpackAndNormalizeSupabaseRow);
       }
     } catch {
-      // try next
+      // ignore
+    }
+  };
+
+  await Promise.all([fetchTableRows(), fetchCollRows()]);
+
+  if (tableRows.length === 0 && collRows.length === 0) {
+    return null;
+  }
+
+  // Merge app_collections base with dedicated table updates by ID
+  // Dedicated table row wins on matching ID (e.g., live payment/fund status updates) while preserving all existing app_collections records.
+  const mergedMap = new Map<string, any>();
+
+  for (const item of collRows) {
+    if (item && item.id && !deletedIds.has(item.id)) {
+      mergedMap.set(item.id, item);
     }
   }
 
-  // 2. Check app_collections table
-  try {
-    const { data: collDoc, error: collErr } = await supabase
-      .from('app_collections')
-      .select('data')
-      .eq('id', collectionKey)
-      .single();
-
-    if (!collErr && collDoc && Array.isArray(collDoc.data) && collDoc.data.length > 0) {
-      return collDoc.data as T[];
+  for (const item of tableRows) {
+    if (item && item.id && !deletedIds.has(item.id)) {
+      const existing = mergedMap.get(item.id);
+      mergedMap.set(item.id, existing ? { ...existing, ...item } : item);
     }
-  } catch {
-    // ignore
   }
 
-  return null;
+  const merged = Array.from(mergedMap.values());
+  return merged.length > 0 ? (merged as T[]) : null;
 }
 
 // Backwards-compatible fetch function
